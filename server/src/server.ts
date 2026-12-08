@@ -1,11 +1,13 @@
+import "dotenv/config";
+
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
-import dotenv from "dotenv";
 import { connectDB } from "./config/db.js";
 import registrationRoutes from "./routes/registration.routes.js";
+import notificationRoutes from "./routes/notification.routes.js";
+import paymentRoutes from "./routes/payment.routes.js";
 
-dotenv.config();
 
 const app = express();
 const PORT = process.env.PORT || 5001;
@@ -30,6 +32,8 @@ app.get("/api/v1/health", (_req, res) => {
 });
 
 app.use("/api/v1/registrations", registrationRoutes);
+app.use("/api/v1/notifications", notificationRoutes);
+app.use("/api/v1/payments", paymentRoutes);
 
 const startServer = async () => {
   await connectDB();
@@ -40,3 +44,6 @@ const startServer = async () => {
 };
 
 startServer();
+
+
+
