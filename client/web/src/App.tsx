@@ -14,7 +14,7 @@ import "react-phone-number-input/style.css";
 import "./App.css";
 import AdminDashboard from "./AdminDashboard";
 
-const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5001/api/v1";
+const API_URL = import.meta.env.VITE_API_URL || "https://star-steps-online-seminar.onrender.com/api/v1";
 
 const SEMINAR_DETAILS = {
   courseName: "Airline Customer Care Executive / Ground Staff",

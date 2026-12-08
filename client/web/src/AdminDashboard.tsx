@@ -14,7 +14,7 @@ import {
   Shield,
 } from "lucide-react";
 
-const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5001/api/v1";
+const API_URL = import.meta.env.VITE_API_URL || "https://star-steps-online-seminar.onrender.com/api/v1";
 
 type Registration = {
   _id: string;
