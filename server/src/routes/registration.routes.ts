@@ -1,9 +1,9 @@
 import { Router } from "express";
 import Registration from "../models/Registration.js";
+import { getOrCreateStudent } from "../services/students/student-id.service.js";
 import NotificationSettings from "../models/NotificationSettings.js";
 import NotificationLog from "../models/NotificationLog.js";
 import { sendEmail } from "../services/notifications/email.service.js";
-import { sendWhatsApp } from "../services/notifications/whatsapp.service.js";
 import {
   renderTemplate,
   defaultEmailSubject,
@@ -21,23 +21,41 @@ router.post("/", async (req, res) => {
       email,
       age,
       grade,
+      seminarName,
+      seminarDate,
+      seminarTime,
       seminarSlot,
     } = req.body;
 
-    if (!studentName || !phone || !email || !seminarSlot) {
+    if (
+      !studentName ||
+      !phone ||
+      !email ||
+      !seminarName ||
+      !seminarDate ||
+      !seminarTime ||
+      !seminarSlot
+    ) {
       return res.status(400).json({
         success: false,
         message: "Student name, phone, email and seminar slot are required",
       });
     }
 
+    const student = await getOrCreateStudent(studentName, email);
+
     const registration = await Registration.create({
+      student: student._id,
+      studentId: student.studentId,
       studentName,
       parentName,
       phone,
       email,
       age,
       grade,
+      seminarName,
+      seminarDate,
+      seminarTime,
       seminarSlot,
     });
 
@@ -51,12 +69,16 @@ router.post("/", async (req, res) => {
     }
 
     const variables = {
+      studentId: student.studentId,
       studentName,
       parentName: parentName || "Parent",
       phone,
       email,
       age: age ?? "",
       grade: grade || "",
+      seminarName,
+      seminarDate,
+      seminarTime,
       seminarSlot,
       registrationDate: new Date().toLocaleDateString("en-IN"),
     };
@@ -111,64 +133,10 @@ router.post("/", async (req, res) => {
       }
     }
 
-    // WHATSAPP NOTIFICATION
-    if (settings?.whatsappEnabled ?? false) {
-      const whatsappTemplate =
-        settings?.whatsappTemplate ||
-        "Hello {{parentName}}, registration for {{studentName}} is confirmed! Seminar Slot: {{seminarSlot}}. Team Star Steps";
-
-      const renderedWhatsApp = renderTemplate(
-        whatsappTemplate,
-        variables
-      );
-
-      try {
-        await sendWhatsApp({
-          destination: phone,
-          userName: parentName || studentName,
-          templateParams: [
-            parentName || "Parent",
-            studentName,
-            seminarSlot,
-          ],
-        });
-
-        await NotificationLog.create({
-          registrationId: registration._id,
-          studentName,
-          recipient: phone,
-          channel: "whatsapp",
-          status: "sent",
-          message: renderedWhatsApp,
-          error: "",
-        });
-      } catch (error) {
-        const errorMessage =
-          error instanceof Error
-            ? error.message
-            : "WhatsApp sending failed";
-
-        console.error("WhatsApp notification error:", errorMessage);
-
-        try {
-          await NotificationLog.create({
-            registrationId: registration._id,
-            studentName,
-            recipient: phone,
-            channel: "whatsapp",
-            status: "failed",
-            message: renderedWhatsApp,
-            error: errorMessage,
-          });
-        } catch (logError) {
-          console.error("WhatsApp log save error:", logError);
-        }
-      }
-    }
-
     return res.status(201).json({
       success: true,
       message: "Seminar registration successful",
+      studentId: student.studentId,
       registration,
     });
   } catch (error) {

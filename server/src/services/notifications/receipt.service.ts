@@ -9,6 +9,7 @@ interface ReceiptData {
   amount: number;
   paymentId: string;
   registrationId: string;
+  studentId: string;
   email: string;
 }
 
@@ -152,7 +153,7 @@ export const generatePaymentReceipt = (data: ReceiptData): Promise<string> => {
 
     y += 22;
 
-    doc.roundedRect(left, y, contentWidth, 112, 10)
+    doc.roundedRect(left, y, contentWidth, 142, 10)
       .fill(LIGHT);
 
     doc.font("Helvetica")
@@ -170,16 +171,28 @@ export const generatePaymentReceipt = (data: ReceiptData): Promise<string> => {
     doc.font("Helvetica")
       .fontSize(9)
       .fillColor(GREY)
-      .text("EMAIL ADDRESS", left + 16, y + 58);
+      .text("STUDENT ID", left + 16, y + 58);
+
+    doc.font("Helvetica-Bold")
+      .fontSize(10)
+      .fillColor(DARK)
+      .text(data.studentId || "-", left + 16, y + 75, {
+        width: contentWidth - 32,
+      });
+
+    doc.font("Helvetica")
+      .fontSize(9)
+      .fillColor(GREY)
+      .text("EMAIL ADDRESS", left + 16, y + 100);
 
     doc.font("Helvetica")
       .fontSize(10)
       .fillColor(DARK)
-      .text(data.email, left + 16, y + 75, {
+      .text(data.email, left + 16, y + 117, {
         width: contentWidth - 32,
       });
 
-    y += 135;
+    y += 165;
 
     // SEMINAR
     doc.font("Helvetica-Bold")

@@ -125,6 +125,7 @@ function PaymentSuccessPage() {
 
         <div className="confirmation-details">
           <div><span>STUDENT NAME</span><strong>{confirmation.studentName}</strong></div>
+          <div><span>STUDENT ID</span><strong>{confirmation.studentId || "Not assigned"}</strong></div>
           <div><span>EMAIL ADDRESS</span><strong>{confirmation.email}</strong></div>
           <div><span>REGISTRATION ID</span><strong>{confirmation.registrationId}</strong></div>
           <div><span>PAYMENT ID</span><strong className="confirmation-reference">{confirmation.paymentId}</strong></div>
@@ -155,9 +156,218 @@ function PaymentSuccessPage() {
   );
 }
 
+
+function PaymentResumePage() {
+  const token = window.location.pathname.split("/")[2] || "";
+  const [loading, setLoading] = useState(false);
+  const [message, setMessage] = useState(
+    "Continue securely to complete your seminar registration payment."
+  );
+  const [orderData, setOrderData] = useState<any>(null);
+
+  const startResumePayment = async () => {
+    if (!/^[a-f0-9]{64}$/i.test(token)) {
+      setMessage("This payment link is invalid. Please contact Star Steps for assistance.");
+      return;
+    }
+
+    setLoading(true);
+    setMessage("Preparing your secure payment...");
+
+    try {
+      let currentOrder = orderData;
+
+      if (!currentOrder) {
+        const loaded = await new Promise<boolean>((resolve) => {
+          if ((window as any).Razorpay) {
+            resolve(true);
+            return;
+          }
+
+          const script = document.createElement("script");
+          script.src = "https://checkout.razorpay.com/v1/checkout.js";
+          script.onload = () => resolve(true);
+          script.onerror = () => resolve(false);
+          document.body.appendChild(script);
+        });
+
+        if (!loaded) {
+          throw new Error("Unable to load payment checkout. Please try again.");
+        }
+
+        const response = await fetch(
+          `${API_URL}/payments/resume/${encodeURIComponent(token)}/create-order`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+          }
+        );
+
+        const data = await response.json();
+
+        if (!response.ok) {
+          throw new Error(data.message || "Unable to resume payment.");
+        }
+
+        currentOrder = data;
+        setOrderData(data);
+      } else {
+        if (!(window as any).Razorpay) {
+          const loaded = await new Promise<boolean>((resolve) => {
+            const script = document.createElement("script");
+            script.src = "https://checkout.razorpay.com/v1/checkout.js";
+            script.onload = () => resolve(true);
+            script.onerror = () => resolve(false);
+            document.body.appendChild(script);
+          });
+
+          if (!loaded) {
+            throw new Error("Unable to load payment checkout. Please try again.");
+          }
+        }
+      }
+
+      const checkout = new (window as any).Razorpay({
+        key: currentOrder.keyId,
+        amount: currentOrder.amount,
+        currency: currentOrder.currency,
+        name: "STAR STEPS",
+        description: "Student Development Seminar Registration",
+        order_id: currentOrder.orderId,
+        prefill: {
+          name: currentOrder.student?.name || "",
+          email: currentOrder.student?.email || "",
+          contact: currentOrder.student?.phone || "",
+        },
+        theme: { color: "#1677d2" },
+        handler: async (paymentResponse: any) => {
+          setLoading(true);
+          setMessage("Verifying your payment...");
+
+          try {
+            const verifyResponse = await fetch(`${API_URL}/payments/verify`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(paymentResponse),
+            });
+
+            const verifyData = await verifyResponse.json();
+
+            if (!verifyResponse.ok) {
+              throw new Error(verifyData.message || "Payment verification failed.");
+            }
+
+            if (!verifyData.confirmation) {
+              throw new Error(
+                "Payment was verified, but confirmation details could not be loaded. Please contact support."
+              );
+            }
+
+            sessionStorage.setItem(
+              "starsteps_payment_confirmation",
+              JSON.stringify(verifyData.confirmation)
+            );
+
+            window.location.href = "/payment-success";
+          } catch (error) {
+            setMessage(
+              error instanceof Error
+                ? error.message
+                : "Payment verification could not be completed. Please contact support."
+            );
+          } finally {
+            setLoading(false);
+          }
+        },
+        modal: {
+          ondismiss: () => {
+            setMessage("Checkout closed. You can continue using the button below.");
+            setLoading(false);
+          },
+        },
+      });
+
+      checkout.on("payment.failed", (response: any) => {
+        setMessage(
+          response?.error?.description ||
+            "Payment failed. Please try again."
+        );
+      });
+
+      checkout.open();
+      setMessage("Complete your payment in the secure Razorpay checkout.");
+    } catch (error) {
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "Unable to resume payment. Please contact Star Steps."
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <main
+      style={{
+        minHeight: "100vh",
+        display: "grid",
+        placeItems: "center",
+        padding: "24px",
+        background: "#f5f7fb",
+      }}
+    >
+      <section
+        style={{
+          width: "100%",
+          maxWidth: "480px",
+          padding: "36px",
+          borderRadius: "18px",
+          background: "#fff",
+          boxShadow: "0 12px 40px rgba(20, 35, 60, 0.09)",
+          textAlign: "center",
+        }}
+      >
+        <div style={{ fontSize: "13px", fontWeight: 700, letterSpacing: "2px", color: "#1677d2" }}>
+          STAR STEPS
+        </div>
+        <h1 style={{ margin: "18px 0 10px", fontSize: "26px", color: "#172033" }}>
+          Complete Your Payment
+        </h1>
+        <p style={{ color: "#64748b", lineHeight: 1.7 }}>{message}</p>
+
+        <button
+          type="button"
+          onClick={startResumePayment}
+          disabled={loading}
+          style={{
+            width: "100%",
+            marginTop: "22px",
+            padding: "15px 20px",
+            border: 0,
+            borderRadius: "10px",
+            background: loading ? "#94a3b8" : "#1677d2",
+            color: "#fff",
+            fontSize: "16px",
+            fontWeight: 700,
+            cursor: loading ? "not-allowed" : "pointer",
+          }}
+        >
+          {loading ? "Please wait..." : orderData ? "Reopen Secure Checkout" : "Pay Now"}
+        </button>
+
+        <a href="/" style={{ display: "inline-block", marginTop: "20px", color: "#64748b" }}>
+          Back to Star Steps
+        </a>
+      </section>
+    </main>
+  );
+}
+
 function App() {
   if (window.location.pathname === "/admin") return <AdminDashboard />;
   if (window.location.pathname === "/payment-success") return <PaymentSuccessPage />;
+  if (window.location.pathname.startsWith("/pay/")) return <PaymentResumePage />;
   const [menuOpen, setMenuOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState("");
@@ -170,6 +380,9 @@ function App() {
     email: "",
     age: "",
     grade: "",
+    seminarName: "Airline Customer Care Executive / Ground Staff Seminar",
+    seminarDate: "",
+    seminarTime: "",
     seminarSlot: "Weekend Seminar",
   });
 
@@ -325,6 +538,9 @@ function App() {
         email: "",
         age: "",
         grade: "",
+        seminarName: "Airline Customer Care Executive / Ground Staff Seminar",
+        seminarDate: "",
+        seminarTime: "",
         seminarSlot: "Weekend Seminar",
       });
 
@@ -686,6 +902,22 @@ function App() {
                       <option>Postgraduate</option>
                       <option>Other</option>
                     </select>
+                  </div>
+                </div>
+
+                <div className="field">
+                  <label>Seminar Name *</label>
+                  <input name="seminarName" value={form.seminarName} onChange={update} required />
+                </div>
+
+                <div className="form-row">
+                  <div className="field">
+                    <label>Seminar Date *</label>
+                    <input type="date" name="seminarDate" value={form.seminarDate} onChange={update} min={new Date().toISOString().split("T")[0]} required />
+                  </div>
+                  <div className="field">
+                    <label>Seminar Time *</label>
+                    <input type="time" name="seminarTime" value={form.seminarTime} onChange={update} required />
                   </div>
                 </div>
 

@@ -30,7 +30,6 @@ const settingsSchema = z.object({
   emailSubject: z.string().max(200).optional(),
   emailTemplate: z.string().max(10000).optional(),
   whatsappTemplate: z.string().max(10000).optional(),
-  whatsappProvider: z.enum(["meta", "aisensy"]).optional(),
   events: eventsSchema.optional(),
 }).strict();
 

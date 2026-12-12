@@ -35,6 +35,17 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", { value: true });
 const mongoose_1 = __importStar(require("mongoose"));
 const RegistrationSchema = new mongoose_1.Schema({
+    studentId: {
+        type: String,
+        trim: true,
+        immutable: true,
+        index: true,
+    },
+    student: {
+        type: mongoose_1.Schema.Types.ObjectId,
+        ref: "Student",
+        index: true,
+    },
     studentName: {
         type: String,
         required: true,
@@ -57,6 +68,21 @@ const RegistrationSchema = new mongoose_1.Schema({
     },
     age: Number,
     grade: String,
+    seminarName: {
+        type: String,
+        required: true,
+        trim: true,
+    },
+    seminarDate: {
+        type: String,
+        required: true,
+        trim: true,
+    },
+    seminarTime: {
+        type: String,
+        required: true,
+        trim: true,
+    },
     seminarSlot: {
         type: String,
         required: true,

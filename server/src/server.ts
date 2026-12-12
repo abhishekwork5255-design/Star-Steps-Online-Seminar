@@ -7,6 +7,7 @@ import { connectDB } from "./config/db.js";
 import registrationRoutes from "./routes/registration.routes.js";
 import notificationRoutes from "./routes/notification.routes.js";
 import paymentRoutes from "./routes/payment.routes.js";
+import { startPaymentReminderScheduler } from "./services/notifications/payment-reminder.service.js";
 
 
 const app = express();
@@ -37,6 +38,12 @@ app.use("/api/v1/payments", paymentRoutes);
 
 const startServer = async () => {
   await connectDB();
+
+  if (process.env.ENABLE_PAYMENT_REMINDER_SCHEDULER === "true") {
+    startPaymentReminderScheduler();
+  } else {
+    console.log("Payment reminder scheduler disabled.");
+  }
 
   app.listen(PORT, () => {
     console.log(`Star Steps API running on http://localhost:${PORT}`);

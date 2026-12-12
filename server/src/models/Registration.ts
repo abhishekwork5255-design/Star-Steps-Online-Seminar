@@ -2,11 +2,16 @@ import mongoose, { Schema, Document } from "mongoose";
 
 export interface IRegistration extends Document {
   studentName: string;
+  studentId?: string;
+  student?: mongoose.Types.ObjectId;
   parentName?: string;
   phone: string;
   email: string;
   age?: number;
   grade?: string;
+  seminarName: string;
+  seminarDate: string;
+  seminarTime: string;
   seminarSlot: string;
   status: string;
   source: string;
@@ -14,6 +19,17 @@ export interface IRegistration extends Document {
 
 const RegistrationSchema = new Schema<IRegistration>(
   {
+    studentId: {
+      type: String,
+      trim: true,
+      immutable: true,
+      index: true,
+    },
+    student: {
+      type: Schema.Types.ObjectId,
+      ref: "Student",
+      index: true,
+    },
     studentName: {
       type: String,
       required: true,
@@ -36,6 +52,21 @@ const RegistrationSchema = new Schema<IRegistration>(
     },
     age: Number,
     grade: String,
+    seminarName: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+    seminarDate: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+    seminarTime: {
+      type: String,
+      required: true,
+      trim: true,
+    },
     seminarSlot: {
       type: String,
       required: true,

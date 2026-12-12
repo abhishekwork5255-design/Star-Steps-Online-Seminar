@@ -41,6 +41,33 @@ const PaymentSchema = new Schema(
       type: Boolean,
       default: false,
     },
+    registrationWhatsAppSent: {
+      type: Boolean,
+      default: false,
+    },
+    reminderTokenHash: {
+      type: String,
+      default: "",
+      index: true,
+    },
+    reminderNextAt: {
+      type: Date,
+      default: null,
+      index: true,
+    },
+    reminderCount: {
+      type: Number,
+      default: 0,
+    },
+    reminderLeaseUntil: {
+      type: Date,
+      default: null,
+      index: true,
+    },
+    remindersStopped: {
+      type: Boolean,
+      default: false,
+    },
   },
   { timestamps: true }
 );

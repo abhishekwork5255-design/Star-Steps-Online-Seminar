@@ -5,7 +5,7 @@ import Payment from "../models/Payment.js";
 import PaymentSettings from "../models/PaymentSettings.js";
 import Registration from "../models/Registration.js";
 import { sendEmail } from "../services/notifications/email.service.js";
-import { sendWhatsApp } from "../services/notifications/whatsapp.service.js";
+import { sendMetaWhatsAppTemplate } from "../services/notifications/meta-whatsapp.service.js";
 import { generatePaymentReceipt } from "../services/notifications/receipt.service.js";
 import { uploadReceiptToR2 } from "../services/notifications/r2.service.js";
 import fs from "fs";
@@ -137,12 +137,28 @@ router.post("/create-order", async (req, res) => {
       receipt: `seminar_${registrationId}_${Date.now()}`,
     });
 
+    // Retire older pending payment attempts for this registration.
+    await Payment.updateMany(
+      { registrationId, status: "created" },
+      {
+        $set: {
+          remindersStopped: true,
+          reminderNextAt: null,
+          reminderLeaseUntil: null,
+          reminderTokenHash: "",
+        },
+      }
+    );
+
     await Payment.create({
       registrationId,
       razorpayOrderId: order.id,
       amount: settings.seminarFee,
       currency: settings.currency || "INR",
       status: "created",
+      reminderNextAt: new Date(Date.now() + 2 * 60 * 1000),
+      reminderCount: 0,
+      remindersStopped: false,
     });
 
     res.json({
@@ -157,6 +173,156 @@ router.post("/create-order", async (req, res) => {
     res.status(500).json({
       success: false,
       message: "Unable to create payment order",
+    });
+  }
+});
+
+
+// PUBLIC: Resume payment using a secure, single-use WhatsApp token
+router.post("/resume/:token/create-order", async (req, res) => {
+  let consumedPaymentId = "";
+  let tokenHash = "";
+
+  try {
+    const { token } = req.params;
+
+    if (!/^[a-f0-9]{64}$/i.test(token)) {
+      return res.status(400).json({
+        success: false,
+        message: "This payment link is invalid or expired.",
+      });
+    }
+
+    tokenHash = crypto
+      .createHash("sha256")
+      .update(token)
+      .digest("hex");
+
+    // Atomically consume the token so it cannot create multiple orders.
+    const payment = await Payment.findOneAndUpdate(
+      {
+        reminderTokenHash: tokenHash,
+        status: "created",
+        remindersStopped: { $ne: true },
+      },
+      {
+        $set: {
+          reminderTokenHash: "",
+          reminderNextAt: null,
+          reminderLeaseUntil: null,
+        },
+      },
+      { returnDocument: "after" }
+    );
+
+    if (!payment) {
+      return res.status(410).json({
+        success: false,
+        message: "This payment link has expired. Please contact Star Steps for assistance.",
+      });
+    }
+
+    consumedPaymentId = String(payment._id);
+
+    const alreadyPaid = await Payment.findOne({
+      registrationId: payment.registrationId,
+      status: "paid",
+    });
+
+    if (alreadyPaid) {
+      await Payment.updateMany(
+        { registrationId: payment.registrationId },
+        {
+          $set: {
+            remindersStopped: true,
+            reminderNextAt: null,
+            reminderLeaseUntil: null,
+            reminderTokenHash: "",
+          },
+        }
+      );
+
+      return res.status(409).json({
+        success: false,
+        message: "This registration is already paid.",
+      });
+    }
+
+    const registration = await Registration.findById(payment.registrationId);
+
+    if (!registration) {
+      await Payment.updateMany(
+        { registrationId: payment.registrationId },
+        {
+          $set: {
+            remindersStopped: true,
+            reminderNextAt: null,
+            reminderLeaseUntil: null,
+            reminderTokenHash: "",
+          },
+        }
+      );
+
+      return res.status(404).json({
+        success: false,
+        message: "Registration details could not be found.",
+      });
+    }
+
+    const { instance, keyId } = getRazorpay();
+
+    const order = await instance.orders.create({
+      amount: Math.round(payment.amount * 100),
+      currency: payment.currency || "INR",
+      receipt: `resume_${String(payment._id)}_${Date.now()}`,
+    });
+
+    payment.razorpayOrderId = order.id;
+    payment.status = "created";
+    payment.remindersStopped = false;
+    payment.reminderNextAt = new Date(Date.now() + 60 * 60 * 1000);
+    payment.reminderLeaseUntil = null;
+    await payment.save();
+
+    return res.json({
+      success: true,
+      orderId: order.id,
+      amount: order.amount,
+      currency: order.currency,
+      keyId,
+      student: {
+        name: registration.studentName,
+        email: registration.email,
+        phone: registration.phone,
+      },
+    });
+  } catch (error) {
+    console.error("Resume payment error:", error);
+
+    // Restore the token if order creation failed, allowing the student to retry.
+    if (consumedPaymentId) {
+      await Payment.updateOne(
+        {
+          _id: consumedPaymentId,
+          reminderTokenHash: "",
+          status: "created",
+          remindersStopped: { $ne: true },
+        },
+        {
+          $set: {
+            reminderTokenHash: tokenHash,
+            reminderNextAt: new Date(Date.now() + 5 * 60 * 1000),
+            reminderLeaseUntil: null,
+          },
+        }
+      ).catch((restoreError) => {
+        console.error("Unable to restore payment token:", restoreError);
+      });
+    }
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to resume payment. Please try again.",
     });
   }
 });
@@ -208,23 +374,14 @@ router.post("/verify", async (req, res) => {
       });
     }
 
-    if (payment.status === "paid") {
-      const existingRegistration = await Registration.findById(payment.registrationId);
-
-      return res.json({
-        success: true,
-        message: "Payment already verified",
-        confirmation: {
-          registrationId: String(payment.registrationId),
-          studentName: existingRegistration?.studentName || "",
-          email: existingRegistration?.email || "",
-          phone: existingRegistration?.phone || "",
-          seminarSlot: existingRegistration?.seminarSlot || "",
-          amount: payment.amount,
-          currency: payment.currency,
-          paymentId: payment.razorpayPaymentId,
-          status: payment.status,
-        },
+    if (
+      payment.status === "paid" &&
+      payment.razorpayPaymentId &&
+      payment.razorpayPaymentId !== razorpay_payment_id
+    ) {
+      return res.status(409).json({
+        success: false,
+        message: "This order is already verified with a different payment ID",
       });
     }
 
@@ -245,7 +402,24 @@ router.post("/verify", async (req, res) => {
 
     payment.razorpayPaymentId = razorpay_payment_id;
     payment.status = "paid";
+    payment.remindersStopped = true;
+    payment.reminderNextAt = null;
+    payment.reminderLeaseUntil = null;
+    payment.reminderTokenHash = "";
     await payment.save();
+
+    // Stop and invalidate every reminder token for this registration.
+    await Payment.updateMany(
+      { registrationId: payment.registrationId },
+      {
+        $set: {
+          remindersStopped: true,
+          reminderNextAt: null,
+          reminderLeaseUntil: null,
+          reminderTokenHash: "",
+        },
+      }
+    );
 
     const registration = await Registration.findById(payment.registrationId);
 
@@ -268,6 +442,7 @@ router.post("/verify", async (req, res) => {
             amount: payment.amount,
             paymentId: razorpay_payment_id,
             registrationId: String(payment.registrationId),
+            studentId: registration.studentId || "",
             email: registration.email,
           });
 
@@ -288,6 +463,7 @@ router.post("/verify", async (req, res) => {
               <p>Your seminar registration payment has been successfully received.</p>
               <table style="border-collapse:collapse;width:100%">
                 <tr><td style="padding:10px;border:1px solid #ddd"><b>Student</b></td><td style="padding:10px;border:1px solid #ddd">${escapeHtml(registration.studentName)}</td></tr>
+                <tr><td style="padding:10px;border:1px solid #ddd"><b>Student ID</b></td><td style="padding:10px;border:1px solid #ddd">${escapeHtml(registration.studentId || "Not assigned")}</td></tr>
                 <tr><td style="padding:10px;border:1px solid #ddd"><b>Seminar</b></td><td style="padding:10px;border:1px solid #ddd">${escapeHtml(registration.seminarSlot)}</td></tr>
                 <tr><td style="padding:10px;border:1px solid #ddd"><b>Amount</b></td><td style="padding:10px;border:1px solid #ddd">₹${escapeHtml(payment.amount)}</td></tr>
                 <tr><td style="padding:10px;border:1px solid #ddd"><b>Payment ID</b></td><td style="padding:10px;border:1px solid #ddd">${escapeHtml(razorpay_payment_id)}</td></tr>
@@ -321,16 +497,27 @@ router.post("/verify", async (req, res) => {
 
           if (!payment.receiptWhatsAppSent && receiptMediaUrl) {
             try {
-              await sendWhatsApp({
+              const paymentDate = new Intl.DateTimeFormat("en-IN", {
+                day: "2-digit",
+                month: "2-digit",
+                year: "numeric",
+                timeZone: "Asia/Kolkata",
+              }).format(new Date(razorpayPayment.created_at * 1000));
+
+              await sendMetaWhatsAppTemplate({
                 destination: registration.phone,
-                userName: registration.studentName,
-                templateParams: [
+                templateName: "starsteps_payment_success",
+                languageCode: "en",
+                bodyParameters: [
                   registration.studentName,
-                  registration.seminarSlot,
                   String(payment.amount),
+                  paymentDate,
                   razorpay_payment_id,
+                  razorpayPayment.method || "Online",
+                  "Star Steps",
+                  registration.seminarName,
                 ],
-                media: {
+                documentHeader: {
                   url: receiptMediaUrl,
                   filename: `StarSteps-Receipt-${razorpay_payment_id}.pdf`,
                 },
@@ -364,6 +551,7 @@ router.post("/verify", async (req, res) => {
       message: "Payment verified successfully",
       confirmation: {
         registrationId: String(payment.registrationId),
+        studentId: registration?.studentId || "",
         studentName: registration?.studentName || "",
         email: registration?.email || "",
         phone: registration?.phone || "",

@@ -22,7 +22,6 @@ export interface INotificationSettings extends Document {
   emailSubject: string;
   emailTemplate: string;
   whatsappTemplate: string;
-  whatsappProvider: "meta" | "aisensy";
   events: INotificationEvents;
 }
 
@@ -48,11 +47,6 @@ const NotificationSettingsSchema = new Schema<INotificationSettings>(
       type: String,
       default:
         "Hello {{parentName}}, registration for {{studentName}} is confirmed! Seminar Slot: {{seminarSlot}}. Team Star Steps",
-    },
-    whatsappProvider: {
-      type: String,
-      enum: ["meta", "aisensy"],
-      default: "aisensy",
     },
     events: {
       registrationConfirmation: { type: Boolean, default: true },
