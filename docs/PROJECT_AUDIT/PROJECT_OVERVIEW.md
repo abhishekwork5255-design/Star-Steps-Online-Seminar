@@ -95,7 +95,7 @@ There is no migration framework; one registration-tracking backfill script exist
 - PDFKit: local temporary PDF generation
 - LiveKit: live seminar rooms and attendance webhooks
 
-Automated tests use an isolated test database and test doubles for these providers. Live provider integrations were not tested as part of this audit.
+Automated tests use an isolated test database and test doubles for these providers. Live provider integrations were not tested as part of this audit, and the project has not been deployed yet.
 
 ## Operational characteristics
 
