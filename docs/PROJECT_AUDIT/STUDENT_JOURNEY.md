@@ -6,11 +6,11 @@
 |---|---|---|---|---|---|---|---|---|
 | Form Started | Browser form interaction; no server event | None | None | 0 | 0 | 0 | Form abandoned or submitted | None |
 | Registration Completed | `POST /api/v1/registrations` succeeds | Not found: no registration WhatsApp call | Default/configured registration confirmation email | Immediate | Once per submission | 1 send attempt | Registration route stops after one email attempt; no automatic retry | Email enable/subject/template/event toggles exist, but registration route does not check `registrationConfirmation` or WhatsApp event |
-| Payment Pending | Razorpay order created by `POST /payments/create-order` | `starsteps_payment_reminder_2` | None | 2 minutes | 1 hour after successful sends; 5 minutes after send failure | No maximum; no limit field; reminderCount only records sent attempts | Paid status, `remindersStopped=true`, newer pending payment, missing registration, or single-use token consumption | Not implemented |
+| Payment Pending | Razorpay order created by `POST /payments/create-order` | `starsteps_payment_reminder_2` | None | 5 minutes by default | 6 hours after successful sends; 5 minutes after send failure (defaults) | 5 failed attempts by default; successful reminders have no limit | Paid status, `remindersStopped=true`, newer pending payment, missing or deleted registration, or single-use token consumption | Pause/resume and timing through the automation |
 | Payment Successful | `/payments/verify` with valid signature and captured Razorpay payment | `starsteps_payment_success`, language `en`, PDF document header | Payment receipt email with attached PDF | Immediate after verification | Once per channel due to sent flags | 1 normal send attempt per channel; no automatic retry | Sent flags prevent another send | Not implemented |
-| Seminar Scheduled | Values captured in registration but no scheduling workflow | None | Registration confirmation email contains seminar details | Immediate as part of registration | Not configured | Not configured | No dedicated scheduler | Stage exists in data only |
+| Seminar Scheduled | Administrator creates a live seminar session | None | Registration confirmation email contains seminar details | Immediate as part of registration | Not configured | Not configured | No dedicated scheduler | Create, start and end sessions |
 | Seminar Reminder | No implementation | None | None | Not configured | Not configured | Not configured | Not configured | Event toggles exist only as settings, with no sending implementation |
-| Seminar Completed | No implementation | None | None | Not configured | Not configured | Not configured | Not configured | Event toggles exist only as settings |
+| Seminar Completed | Administrator ends the live session; recorded in the journey | None | None | Not configured | Not configured | Not configured | Not configured | End session; no completion message is sent |
 
 The WhatsApp template name `starsteps_registration_success` appears in the admin UI as text, but no matching sending call exists in the backend registration route.
 
@@ -43,7 +43,7 @@ The form requires name, phone, email, seminar name, seminar date, seminar time, 
 4. Creates `Registration` with default `status=registered`.
 5. Loads notification settings.
 6. Sends the registration email if `emailEnabled` is true; defaults to enabled if settings are missing.
-7. Records only email success/failure in `NotificationLog`.
+7. Records email success/failure in `NotificationLog` and `CommunicationLog`.
 8. Returns the registration ID and student ID.
 
 There is no WhatsApp call and no registration WhatsApp log at this stage.
@@ -52,19 +52,19 @@ There is no WhatsApp call and no registration WhatsApp log at this stage.
 
 After registration, the frontend calls `create-order` and loads Razorpay Checkout. A registration can remain pending in MongoDB and a corresponding Payment document is in `created` status.
 
-Creating a second order retires existing created payments and creates a new reminder schedule. A different existing paid order prevents a new order.
+A still-valid order is reused; creating a new one retires existing created payments and starts a new reminder schedule. A different existing paid order prevents a new order.
 
 ### 4. Abandoned payment
 
-If checkout closes or payment fails, no `Payment.status="failed"` transition is performed in the backend. The existing Payment remains `created`.
+If checkout closes, the existing Payment remains `created`. A failed payment is marked `failed` when the signed Razorpay webhook is processed.
 
-After 2 minutes, the scheduler becomes eligible to send a reminder. It repeats one hour after successful send. A failed reminder send schedules retry in 5 minutes. There is no maximum attempt limit.
+By default, the scheduler can send a reminder after 5 minutes and repeats 6 hours after a successful send. A failed send is retried after 5 minutes, up to 5 failed attempts. These values are configurable.
 
 ### 5. Returning through a reminder
 
-The reminder uses a random 32-byte token. Only a SHA-256 hash is persisted. Clicking `/pay/:token` atomically consumes the hash and creates a Razorpay order.
+The reminder uses a random 32-byte token. Only a SHA-256 hash is persisted. Clicking `/pay/:token` atomically consumes the hash and reuses or creates a Razorpay order.
 
-The consumed token is restored after order creation failure. It is invalidated after successful order creation and consumed again if a return is attempted. Success sets reminder-next to 1 hour if a payment is resumed.
+The consumed token is restored after order creation failure. It is invalidated after successful order creation and consumed again if a return is attempted. After a payment is resumed, the next reminder follows the configured initial delay.
 
 ### 6. Successful payment
 
@@ -81,8 +81,8 @@ The verify route:
 9. Emails the PDF.
 10. Sends a WhatsApp document template.
 
-Email and WhatsApp receipt failures are not retried automatically. Their sent flags prevent the verify flow from treating and sending them again? A repeated verify with `receiptEmailSent=false` will retry email; same for WhatsApp. This is a retry-like behavior, but only when verification is called again.
+Email and WhatsApp receipt failures are not retried automatically. Sent flags, claims and leases prevent duplicates. A repeated verify with `receiptEmailSent=false` will retry email; same for WhatsApp. This is a retry-like behavior, but only when verification is called again.
 
 ### 7. Seminar scheduling/completion
 
-The registration stores date, time, and slot, but no dedicated seminar-state workflow, check-in, completion, or 24-hour/1-hour reminder implementation exists.
+Live seminar sessions can be scheduled, started and ended by an administrator. Attendance and completion are recorded in the registration journey. No 24-hour or 1-hour reminder implementation exists.

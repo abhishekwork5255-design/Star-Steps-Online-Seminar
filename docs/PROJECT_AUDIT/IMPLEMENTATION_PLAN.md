@@ -23,7 +23,7 @@
 7. Add manual send/resend with idempotency and audit.
 8. Add template catalog and variable mapping validation.
 9. Add seminar scheduling/reminder/completion workflows.
-10. Protect the registration list and add safe archive/delete controls.
+10. Add archive controls. (Done: the registration list is protected and safe permanent deletion is implemented.)
 11. Add who/when audit for settings changes.
 12. Replace or supplement the setInterval worker with persisted job scheduling suitable for deployment restarts and multiple instances.
 

@@ -1,6 +1,6 @@
 # Project Overview
 
-**Audit date:** 2026-12-12
+**Audit date:** 2026-12-12 (outdated statements corrected 2026-12-25)
 
 This document describes the currently implemented system. It distinguishes verified source behaviour from proposed future configuration.
 
@@ -13,18 +13,20 @@ Browser
   ├── Resume-payment route (/pay/:token)
   └── Admin dashboard (/admin)
         │
-        │ HTTP + x-admin-api-key
+        │ HTTP + HttpOnly admin session cookie
         ▼
 Express API (/api/v1)
   ├── Registration routes
   ├── Payment routes
   ├── Notification routes
-  └── Admin authentication routes
+  ├── Admin authentication and student-journey routes
+  └── Seminar portal, live seminar and moderation routes
         │
         ├── MongoDB/Mongoose
         ├── Razorpay API
         ├── Resend email API
         ├── Meta WhatsApp Graph API
+        ├── LiveKit
         └── Cloudflare R2
 ```
 
@@ -54,7 +56,9 @@ The public form resets after registration and exposes a separate **Pay Now** but
 | Payments | `server/src/routes/payment.routes.ts` |
 | Notification settings/logs | `server/src/routes/notification.routes.ts` |
 | Admin login/session | `server/src/routes/adminAuth.routes.ts`, `server/src/middleware/adminAuth.middleware.ts` |
-| Admin API-key middleware | `server/src/middleware/adminKey.middleware.ts` |
+| Admin API-key middleware (legacy, not used by any route) | `server/src/middleware/adminKey.middleware.ts` |
+| Bulk registration deletion | `server/src/services/registrations/` |
+| Live seminars and student portal | `server/src/routes/seminar*.routes.ts` |
 | Email | `server/src/services/notifications/email.service.ts` |
 | WhatsApp | `server/src/services/notifications/meta-whatsapp.service.ts` |
 | Templates | `server/src/services/notifications/template.service.ts` |
@@ -73,16 +77,25 @@ MongoDB collections are created by Mongoose models:
 - `NotificationSettings`
 - `NotificationLog`
 - `PaymentSettings`
+- `Automation`, `AutomationAudit`, `AutomationRun`, `CommunicationLog`
+- `RazorpayWebhookEvent`
+- `RegistrationJourneyEvent`
+- `SeminarSession`, `SeminarAttendance`, `SeminarPortalOTP`
+- `StudentLifecycleLock`
+- `ChatConversation`, `ChatMessage`, `ChatMembership`, `ChatReadState`, `ChatAuditLog`, `ChatAttachmentCleanup` (models only; no chat routes exist)
 
-No migrations are present. Mongoose document defaults and updates are used directly.
+There is no migration framework; one registration-tracking backfill script exists. Mongoose document defaults and updates are used directly.
 
 ## Existing integrations
 
-- Razorpay: order creation, client checkout, authoritative payment fetch, signature verification
+- Razorpay: order creation, client checkout, authoritative payment fetch, signature verification, signed webhooks with a recovery worker
 - Resend: registration confirmation email and payment receipt email
 - Meta WhatsApp: payment reminder and payment-success receipt templates
 - Cloudflare R2: signed temporary URL for a receipt PDF attached by WhatsApp document header
 - PDFKit: local temporary PDF generation
+- LiveKit: live seminar rooms and attendance webhooks
+
+Automated tests use an isolated test database and test doubles for these providers. Live provider integrations were not tested as part of this audit.
 
 ## Operational characteristics
 

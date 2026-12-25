@@ -2,18 +2,18 @@
 
 | Functionality | Existing Implementation | Current Admin Control | Required Admin Control | Backend Changes | Frontend Changes |
 |---|---|---|---|---|---|
-| Student registration | `POST /registrations`, `Registration` model | View/search registrations only | View, filter, edit status, add notes, archive/delete safely | Add protected detail/update/archive endpoints and audit log | Student detail and safe archive/delete UI |
+| Student registration | `POST /registrations`, `Registration` model | View/search registrations; bulk permanent deletion with confirmation | View, filter, edit status, add notes, archive | Add protected detail/update/archive endpoints and audit log | Student detail and archive UI |
 | WhatsApp sending | Meta service, reminder and payment-success hard-coded calls | WhatsApp channel enable and preview text; no send status event integration | Send/resend/pause/resume, template selection, preview, logs | Automation and communication-run models/APIs | Automation and communication centre |
 | Email notifications | Resend service; registration and receipt routes | Enable, subject, HTML template, event toggles | Send/resend/pause/resume, templates, mapping, schedule | Automation models/APIs and route integration | Template/editor/schedule UI |
-| Payment reminders | Payment reminder setInterval service | None | Enable/disable, initial delay, repeat, max attempts, retry interval, global pause | Move config to database; durable job/run model | Automation settings with preview |
+| Payment reminders | Payment reminder setInterval service using the `payment_reminder` Automation record | Pause/resume, initial delay, repeat, max attempts, retry interval | Per-student pause | Durable job/run model | Per-student controls |
 | Template selection | Hard-coded WhatsApp names; email text model | Email subject/template and WhatsApp preview field only | Approved WhatsApp template catalog, language, variable mapping | Template catalog/configuration validation | Template picker and variable mapper |
-| Student deletion | No implementation | None | Archive by default; explicit retention-safe delete | Protected archive/delete with dependencies/audit | Confirmation and archive/delete UI |
+| Student deletion | `POST /registrations/bulk-delete` (admin session, transactional) | Permanently delete selected registrations; a student is removed only when no registration remains; payment records are kept | Archive by default; deletion audit trail | Archive endpoint and deletion audit log | Archive UI |
 | Seminar fee | PaymentSettings route/UI | Read/update fee | Fee history, effective date, currency | Add history/audit and validation | Fee history and preview |
-| Seminar scheduling | Registration date/time/slot fields | Records visible in registration table | Configure seminars and student assignment/reminders | Seminar model and protected endpoints | Seminar management UI |
+| Seminar scheduling | `SeminarSession` model with protected live-seminar endpoints | Create, start and end live sessions; moderation; attendance | Seminar reminders | Reminder workflow | Reminder controls |
 | Notification logs | NotificationLog 100 rows | View latest 100; counts only | Filter by channel/status/date/student/template; resend | Expand schema and pagination/export | Filterable history/detail |
 | Event toggles | Boolean fields in NotificationSettings | Edit/save booleans | Link toggles to real automation definitions | Remove or migrate ambiguous booleans | Automation matrix instead of raw event list |
 | Settings audit | Mongoose timestamps only | None | Actor, timestamp, before/after values | Audit model and middleware | Change history panel |
-| Payment status | Payment route | None | View status, retry receipt, stop reminders | Protected payment detail/actions | Payment management UI |
+| Payment status | Payment and student-journey routes | View payment history per registration; send or close undelivered receipts of deleted registrations | Retry any receipt, stop reminders | Further protected payment actions | Payment management UI |
 
 ## Implemented automation controls
 
@@ -23,11 +23,18 @@
 - Admin can resend registration confirmation email and view communication history.
 - Automation changes are written to `AutomationAudit` with actor and before/after state.
 
+## Resolved security issues
+
+Verified against the source code and automated tests on 2026-12-25:
+
+- The registration list requires an authenticated admin session.
+- The dashboard signs in through `/admin/auth` and uses an HttpOnly session cookie; no admin key is kept in the browser.
+- Admin sessions are checked for the admin role, and admin login is rate limited.
+- Notification, payment-administration, student-journey, live-seminar administration and bulk-deletion endpoints require an admin session.
+- Administrator access no longer uses the shared API key; the old API-key middleware is not used by any route.
+
 ## Current security limitations
 
-- Admin dashboard key is stored in browser `sessionStorage`.
-- API-key middleware is separate from cookie-session middleware.
-- `/admin/auth` routes are present but not mounted.
-- Public `GET /registrations` exposes all registration records without authentication.
-- Admin API-key endpoints require a shared key, not user identity.
-- No role system or per-admin audit actor exists.
+- All administrators share one password, so there are no individual admin accounts.
+- There is a single admin role, and audit entries cannot identify which person acted.
+- Bulk deletion has no dedicated audit record.

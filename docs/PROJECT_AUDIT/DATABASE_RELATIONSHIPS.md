@@ -10,6 +10,7 @@
 | `Payment` | registrationId, Razorpay IDs, amount, status, reminder fields, receipt flags | Belongs to Registration |
 | `NotificationSettings` | channel enable flags, email/WhatsApp fields, event toggles | Singleton-like settings document |
 | `NotificationLog` | registrationId, recipient, channel, status, message, error | Optional Registration reference |
+| `CommunicationLog` | automationKey, registrationId, paymentId, template, status, attempt | Optional Registration and Payment references |
 | `PaymentSettings` | seminarFee, currency | Singleton-like settings document |
 
 ## Relationships
@@ -35,17 +36,17 @@ Student identity uniqueness is based on normalized email plus normalized name. E
 ### Registration
 
 - `status`: `registered`, `pending`, `cancelled`
-- No deletion, archive, opt-out, or completion field
+- No archive, opt-out, or completion field
 - No seminar scheduling relation
 
 ### Payment
 
-- `status`: `created`, `paid`, `failed`, though normal client failure does not set `failed`
+- `status`: `created`, `paid`, `failed`; `failed` is set through the Razorpay webhook worker
 - `reminderTokenHash`: SHA-256 token, not raw token
 - `reminderNextAt`, `reminderLeaseUntil`
 - `reminderCount`
 - `remindersStopped`
-- receipt sent flags
+- receipt sent flags, delivery leases and undelivered-receipt review status
 
 ### NotificationLog
 
@@ -55,10 +56,11 @@ Student identity uniqueness is based on normalized email plus normalized name. E
 
 ## Deletion dependencies
 
-- No delete routes or models for archival currently exist.
-- Registration references Student, Payment, and NotificationLog but no cascade rules are implemented.
-- Safe future deletion should archive the student/registration and suppress all automation before physical deletion.
-- Payment and receipt/communication records should remain or be retained according to policy.
+- Permanent registration deletion is implemented and runs in one MongoDB transaction; archiving is not implemented.
+- Journey events, attendance, notification logs and non-payment communication logs of the registration are deleted.
+- Payment records are kept with reminders stopped; payment-linked communication logs are kept without personal details.
+- A Student, with their private chat and group memberships, is deleted only when no registration remains.
+- Chat attachment storage keys are recorded for later cleanup; storage objects are not deleted.
 
 ## Retention requirements
 

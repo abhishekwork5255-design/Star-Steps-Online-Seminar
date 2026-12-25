@@ -28,11 +28,11 @@
 | Dynamic fee | `PaymentSettings.seminarFee`, default 99 INR |
 | Order creation | Razorpay orders API |
 | Paid prevention | Existing `paid` Payment returns HTTP 409 |
-| Pending-order retirement | Older `created` payments are marked reminders stopped |
+| Pending-order retirement | A still-valid order is reused; when a new order is needed, older `created` payments are superseded |
 | Signature verification | HMAC SHA-256 timing-safe comparison |
 | Authoritative verification | Razorpay payment fetch checks order, amount, currency, captured status |
 | Receipt | PDF generation, email, WhatsApp document header |
-| Repeat verify handling | No duplicate WhatsApp/email is expected when sent flags are already true |
+| Repeat verify handling | Claims and leases prevent duplicate receipts; covered by automated tests |
 
 ## Notifications
 
@@ -42,17 +42,17 @@
 | Payment receipt email | Verify route, no notification-settings check |
 | Payment reminder WhatsApp | In-process reminder scheduler |
 | Payment-success WhatsApp receipt | Verify route |
-| Notification history | `NotificationLog` only for registration email success/failure |
-| WhatsApp reminder history | Not recorded in `NotificationLog` |
-| WhatsApp receipt history | Not recorded in `NotificationLog` |
+| Notification history | `NotificationLog` for registration email; `CommunicationLog` for registration, reminder and receipt messages |
+| WhatsApp reminder history | Recorded in `CommunicationLog` |
+| WhatsApp receipt history | Recorded in `CommunicationLog` |
 | Meta dry-run | Default suppression unless `WHATSAPP_DRY_RUN=false` |
 
 ## Admin
 
 | Feature | Implementation |
 |---|---|
-| API-key connection | Browser stores key in `sessionStorage` |
-| Registration list/search | Public `GET /registrations` + frontend filtering |
+| Admin sign-in | Password login with an HttpOnly session cookie |
+| Registration list/search | `GET /registrations` (admin session required) + frontend filtering |
 | Notification settings | `GET/PUT /notifications/settings` |
 | Notification history | `GET /notifications/logs` |
 | Seminar fee | `GET/PUT /payments/settings` |
@@ -60,18 +60,16 @@
 | Communication history | `GET /notifications/communication` | Filterable latest 200 rows in the admin automation tab |
 | Manual resend | `POST /notifications/automations/:key/send/:registrationId` | Registration confirmation email resend |
 | Overview metrics | Frontend-only counts |
-| Student delete/archive | Not implemented |
-| Individual resend | Not implemented |
-| Automation pause/resume | Not implemented |
-| Payment reminder controls | No admin route or UI |
+| Registration deletion | `POST /registrations/bulk-delete` (admin session required); archive is not implemented |
+| Individual resend | Registration confirmation email |
+| Automation pause/resume | Implemented |
+| Payment reminder controls | Through the `payment_reminder` automation |
 | Template selection | Only free-text email subject/template and WhatsApp preview fields |
-| Audit/change history | Not implemented |
+| Audit/change history | Automation changes only (`AutomationAudit`) |
 
 ## Authentication
 
-Two independent mechanisms exist:
+- Admin dashboard: `/admin/auth/login`, `/admin/auth/me`, `/admin/auth/logout`, using an HttpOnly session cookie with an admin role check
+- Seminar portal: one-time email code, followed by a separate student session
 
-- Dashboard API-key auth: `x-admin-api-key` against `ADMIN_API_KEY`
-- Cookie-session auth: `/admin/auth/login`, `/admin/auth/me`, `/admin/auth/logout`
-
-The dashboard currently uses the API-key mechanism. The session routes exist but are not mounted in `server.ts`.
+The earlier API-key mechanism is no longer used by the dashboard or any route.
