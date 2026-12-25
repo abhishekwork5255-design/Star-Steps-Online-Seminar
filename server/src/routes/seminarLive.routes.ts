@@ -1,7 +1,7 @@
 import { Router, type Request } from "express";
 import { randomUUID } from "node:crypto";
 import mongoose from "mongoose";
-import { WebhookReceiver, authorizeHeader } from "livekit-server-sdk";
+import { WebhookReceiver } from "livekit-server-sdk";
 
 import Registration from "../models/Registration.js";
 import Payment from "../models/Payment.js";
@@ -96,7 +96,8 @@ router.post("/webhook", async (req: Request & { rawBody?: Buffer }, res) => {
     const receiver = new WebhookReceiver(apiKey, apiSecret);
     event = await receiver.receive(
       rawBody.toString("utf8"),
-      req.get(authorizeHeader) || undefined,
+      // Not the SDK's authorizeHeader constant: that is "Authorize", which LiveKit does not send.
+      req.get("Authorization"),
     );
   } catch (error) {
     console.warn("Rejected invalid LiveKit webhook:", error instanceof Error ? error.message : "verification failed");

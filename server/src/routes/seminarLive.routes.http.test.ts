@@ -7,7 +7,7 @@ import type { AddressInfo } from "node:net";
 import dotenv from "dotenv";
 import mongoose, { Types } from "mongoose";
 import jwt from "jsonwebtoken";
-import { AccessToken, authorizeHeader } from "livekit-server-sdk";
+import { AccessToken } from "livekit-server-sdk";
 
 import Registration from "../models/Registration.js";
 import Payment from "../models/Payment.js";
@@ -138,6 +138,8 @@ async function postStudentToken(
 before(async () => {
   await mongoose.connect(uri, { serverSelectionTimeoutMS: 10000 });
   await mongoose.connection.db!.admin().command({ ping: 1 });
+  // Duplicate webhooks are detected by a unique index, which a new database builds first.
+  await SeminarAttendance.init();
 
   console.log(`LiveKit authorization tests using isolated database: ${databaseName}`);
 
@@ -370,19 +372,25 @@ function makeAttendanceEvent(
   };
 }
 
-async function postSignedAttendanceWebhook(event: Record<string, unknown>, valid = true) {
-  const body = JSON.stringify(event);
-  const token = new AccessToken("test-api-key", "test-api-secret", { ttl: "5m" });
+async function signWebhook(body: string, secret = "test-api-secret") {
+  const token = new AccessToken("test-api-key", secret, { ttl: "5m" });
   token.sha256 = createHash("sha256").update(body).digest("base64");
-  const signedToken = await token.toJwt();
+  return token.toJwt();
+}
 
+function postWebhook(body: string, headers: Record<string, string>) {
   return fetch(`${baseUrl}/api/v1/seminar-portal/live/webhook`, {
     method: "POST",
-    headers: {
-      "content-type": "application/json",
-      [authorizeHeader]: valid ? signedToken : "invalid.signature.token",
-    },
+    // The content type LiveKit really sends.
+    headers: { "content-type": "application/webhook+json", ...headers },
     body,
+  });
+}
+
+async function postSignedAttendanceWebhook(event: Record<string, unknown>, valid = true) {
+  const body = JSON.stringify(event);
+  return postWebhook(body, {
+    authorization: valid ? await signWebhook(body) : "invalid.signature.token",
   });
 }
 
@@ -393,6 +401,49 @@ test("rejects an invalid LiveKit webhook signature", async () => {
   }, false);
 
   assert.equal(response.status, 401);
+});
+
+test("accepts signed LiveKit webhooks in each supported content type", async () => {
+  const body = JSON.stringify({ event: "room_started", id: "content-type-test" });
+  const authorization = await signWebhook(body);
+
+  for (const contentType of [
+    "application/webhook+json",
+    "application/webhook+json; charset=utf-8",
+    "application/json",
+  ]) {
+    const response = await postWebhook(body, { authorization, "content-type": contentType });
+    assert.equal(response.status, 200, contentType);
+    assert.deepEqual(await response.json(), { success: true, ignored: true });
+  }
+});
+
+test("rejects unsigned, wrongly signed and altered LiveKit webhooks", async () => {
+  const body = JSON.stringify({ event: "room_started", id: "signature-test" });
+  const authorization = await signWebhook(body);
+
+  assert.equal((await postWebhook(body, {})).status, 401, "missing signature");
+  assert.equal(
+    (await postWebhook(body, { authorization: await signWebhook(body, "another-secret") })).status,
+    401,
+    "wrong secret",
+  );
+  assert.equal(
+    (await postWebhook(body.replace("room_started", "room_finished"), { authorization })).status,
+    401,
+    "altered body",
+  );
+});
+
+test("rejects empty, malformed and unsupported LiveKit webhook bodies", async () => {
+  const authorization = await signWebhook("");
+  assert.equal((await postWebhook("", { authorization })).status, 400, "empty");
+  assert.equal((await postWebhook("{not json", { authorization })).status, 400, "malformed");
+  assert.equal(
+    (await postWebhook("{}", { authorization, "content-type": "text/plain" })).status,
+    400,
+    "unsupported content type",
+  );
 });
 
 test("records a paid student's join, ignores duplicate delivery and records leave duration", async () => {

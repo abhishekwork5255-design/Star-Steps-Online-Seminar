@@ -19,12 +19,21 @@ import studentJourneyRoutes from "./routes/studentJourney.routes.js";
 import seminarPortalAuthRoutes from "./routes/seminarPortalAuth.routes.js";
 import seminarLiveRoutes from "./routes/seminarLive.routes.js";
 import seminarModerationRoutes from "./routes/seminarModeration.routes.js";
-import { startPaymentReminderScheduler } from "./services/notifications/payment-reminder.service.js";
+import {
+  startPaymentReminderScheduler,
+  stopPaymentReminderScheduler,
+} from "./services/notifications/payment-reminder.service.js";
 import CommunicationLog from "./models/CommunicationLog.js";
 
 
 const app = express();
 const PORT = process.env.PORT || 5001;
+// Only programs on this server, such as Nginx, can connect.
+const HOST = "127.0.0.1";
+
+// Exactly one reverse proxy (Nginx) sits in front of the API. Rate limits need the
+// visitor address it forwards; addresses added by the client are ignored.
+app.set("trust proxy", 1);
 
 app.use(helmet());
 
@@ -46,6 +55,8 @@ app.use(cors({
 
 app.use(cookieParser());
 app.use(express.json({
+  // LiveKit sends its webhooks as application/webhook+json.
+  type: ["application/json", "application/webhook+json"],
   verify: (req: express.Request & { rawBody?: Buffer }, _res, buf) => {
     req.rawBody = Buffer.from(buf);
   },
@@ -170,8 +181,11 @@ const shutdown = (signal: string): Promise<void> => {
   console.log(`${signal} received. Starting graceful shutdown...`);
 
   shutdownPromise = (async () => {
-    // Keep HTTP alive while an in-flight worker task finishes.
-    await stopRazorpayWebhookWorker();
+    // Keep HTTP and MongoDB alive while in-flight background work finishes.
+    await Promise.all([
+      stopPaymentReminderScheduler(),
+      stopRazorpayWebhookWorker(),
+    ]);
 
     if (httpServer) {
       await new Promise<void>((resolve, reject) => {
@@ -193,14 +207,17 @@ const shutdown = (signal: string): Promise<void> => {
   return shutdownPromise;
 };
 
+/** Resolves once connections are accepted. Express also calls back when listening fails. */
+const listen = () =>
+  new Promise<ReturnType<typeof app.listen>>((resolve, reject) => {
+    const server = app.listen(Number(PORT), HOST, (error?: Error) => {
+      if (error) reject(error);
+      else resolve(server);
+    });
+  });
+
 const startServer = async () => {
   await connectDB();
-
-  if (process.env.ENABLE_PAYMENT_REMINDER_SCHEDULER === "true") {
-    startPaymentReminderScheduler();
-  } else {
-    console.log("Payment reminder scheduler disabled.");
-  }
 
   process.once("SIGTERM", () => {
     void shutdown("SIGTERM");
@@ -210,15 +227,43 @@ const startServer = async () => {
     void shutdown("SIGINT");
   });
 
-  httpServer = app.listen(PORT, () => {
-    console.log(`Star Steps API running on http://localhost:${PORT}`);
-
-    if (process.env.ENABLE_RAZORPAY_WEBHOOK_WORKER !== "false") {
-      startRazorpayWebhookWorker(Number(PORT));
+  try {
+    httpServer = await listen();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EADDRINUSE") {
+      console.error(
+        `API failed to start: ${HOST}:${PORT} is already in use. Stop the other program or change PORT.`
+      );
     } else {
-      console.log("Razorpay webhook recovery worker disabled.");
+      console.error(`API failed to start on ${HOST}:${PORT}:`, error);
     }
-  });
+
+    await mongoose.disconnect().catch((disconnectError) => {
+      console.error("Unable to close MongoDB:", disconnectError);
+    });
+    process.exit(1);
+  }
+
+  // A stop signal arrived while the port was being opened.
+  if (shutdownPromise) {
+    httpServer.close();
+    return;
+  }
+
+  console.log(`Star Steps API running on http://${HOST}:${PORT}`);
+
+  // Background jobs start only after the API accepts connections.
+  if (process.env.ENABLE_PAYMENT_REMINDER_SCHEDULER === "true") {
+    startPaymentReminderScheduler();
+  } else {
+    console.log("Payment reminder scheduler disabled.");
+  }
+
+  if (process.env.ENABLE_RAZORPAY_WEBHOOK_WORKER !== "false") {
+    startRazorpayWebhookWorker(Number(PORT));
+  } else {
+    console.log("Razorpay webhook recovery worker disabled.");
+  }
 };
 
 export { app, startServer };

@@ -1,7 +1,7 @@
-import { Router } from "express";
+import { Router, type Request, type Response } from "express";
 import crypto from "crypto";
 import jwt from "jsonwebtoken";
-import rateLimit from "express-rate-limit";
+import rateLimit, { ipKeyGenerator, type Options } from "express-rate-limit";
 import Registration from "../models/Registration.js";
 import Payment from "../models/Payment.js";
 import SeminarPortalOTP from "../models/SeminarPortalOTP.js";
@@ -15,27 +15,57 @@ const router = Router();
 
 const normalizeEmail = (value: string) => value.trim().toLowerCase();
 
-const otpLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  limit: 5,
-  standardHeaders: "draft-8",
-  legacyHeaders: false,
-  message: {
-    success: false,
-    message: "Too many OTP requests. Please try again later.",
-  },
-});
+/** Returns the normalized address, or null if it is not a usable email. */
+function parseEmail(value: unknown): string | null {
+  if (typeof value !== "string" || value.length > 254) return null;
+  const email = normalizeEmail(value);
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : null;
+}
 
-const verifyLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  limit: 10,
-  standardHeaders: "draft-8",
-  legacyHeaders: false,
-  message: {
-    success: false,
-    message: "Too many verification attempts. Please try again later.",
-  },
-});
+// A whole class can share one school address, so the limits per address are wide and
+// the strict limits also depend on the email. Each code allows five guesses in total.
+const WINDOW_MS = 15 * 60 * 1000;
+const OTP_MESSAGE = "Too many OTP requests. Please try again later.";
+const VERIFY_MESSAGE = "Too many verification attempts. Please try again later.";
+
+const limiter = (limit: number, message: string, options: Partial<Options> = {}) =>
+  rateLimit({
+    windowMs: WINDOW_MS,
+    limit,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    message: { success: false, message },
+    ...options,
+  });
+
+const hasNoEmail = (req: Request) => parseEmail(req.body?.email) === null;
+const emailKey = (req: Request) => parseEmail(req.body?.email) ?? "";
+const visitorEmailKey = (req: Request) =>
+  `${ipKeyGenerator(req.ip ?? "")}|${emailKey(req)}`;
+
+// If the email could not be sent, the student may try again at once.
+const perVisitorAndEmail = { keyGenerator: visitorEmailKey, skip: hasNoEmail };
+const otpLimiters = [
+  limiter(200, OTP_MESSAGE),
+  limiter(1, "A code was just requested. Please wait 30 seconds before requesting another.", {
+    ...perVisitorAndEmail,
+    windowMs: 30 * 1000,
+    skipFailedRequests: true,
+  }),
+  limiter(5, OTP_MESSAGE, { ...perVisitorAndEmail, skipFailedRequests: true }),
+  // From all visitors together: limits unwanted emails and the number of codes to guess.
+  limiter(10, OTP_MESSAGE, {
+    keyGenerator: emailKey,
+    skip: hasNoEmail,
+    skipFailedRequests: true,
+  }),
+];
+
+// No limit per email alone: it would let a stranger block a student's sign-in.
+const verifyLimiters = [
+  limiter(300, VERIFY_MESSAGE),
+  limiter(10, VERIFY_MESSAGE, perVisitorAndEmail),
+];
 
 function hashOTP(email: string, otp: string): string {
   const secret = process.env.SEMINAR_OTP_SECRET;
@@ -67,22 +97,16 @@ const cookieOptions = {
 };
 
 // POST /api/v1/seminar-portal/auth/request-otp
-router.post("/request-otp", otpLimiter, async (req, res) => {
+router.post("/request-otp", otpLimiters, async (req: Request, res: Response) => {
   try {
-    const email = req.body?.email;
+    const normalizedEmail = parseEmail(req.body?.email);
 
-    if (
-      typeof email !== "string" ||
-      email.length > 254 ||
-      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())
-    ) {
+    if (!normalizedEmail) {
       return res.status(400).json({
         success: false,
         message: "Please enter a valid email address.",
       });
     }
-
-    const normalizedEmail = normalizeEmail(email);
 
     const [sessionSecret, otpSecret] = [
       process.env.SEMINAR_STUDENT_SESSION_SECRET,
@@ -157,12 +181,13 @@ router.post("/request-otp", otpLimiter, async (req, res) => {
 });
 
 // POST /api/v1/seminar-portal/auth/verify-otp
-router.post("/verify-otp", verifyLimiter, async (req, res) => {
+router.post("/verify-otp", verifyLimiters, async (req: Request, res: Response) => {
   try {
     const { email, otp } = req.body ?? {};
+    const normalizedEmail = parseEmail(email);
 
     if (
-      typeof email !== "string" ||
+      !normalizedEmail ||
       typeof otp !== "string" ||
       !/^\d{6}$/.test(otp)
     ) {
@@ -172,13 +197,16 @@ router.post("/verify-otp", verifyLimiter, async (req, res) => {
       });
     }
 
-    const normalizedEmail = normalizeEmail(email);
-    const record = await SeminarPortalOTP.findOne({
-      emailNormalized: normalizedEmail,
-      expiresAt: { $gt: new Date() },
-      consumedAt: null,
-      attempts: { $lt: 5 },
-    });
+    // Count the attempt before comparing, so simultaneous guesses cannot exceed five.
+    const record = await SeminarPortalOTP.findOneAndUpdate(
+      {
+        emailNormalized: normalizedEmail,
+        expiresAt: { $gt: new Date() },
+        consumedAt: null,
+        attempts: { $lt: 5 },
+      },
+      { $inc: { attempts: 1 } }
+    );
 
     if (!record) {
       return res.status(401).json({
@@ -190,15 +218,6 @@ router.post("/verify-otp", verifyLimiter, async (req, res) => {
     const submittedHash = hashOTP(normalizedEmail, otp);
 
     if (!safeCompare(record.otpHash, submittedHash)) {
-      await SeminarPortalOTP.updateOne(
-        {
-          _id: record._id,
-          consumedAt: null,
-          attempts: { $lt: 5 },
-        },
-        { $inc: { attempts: 1 } }
-      );
-
       return res.status(401).json({
         success: false,
         message: "Invalid or expired verification code.",
@@ -211,7 +230,6 @@ router.post("/verify-otp", verifyLimiter, async (req, res) => {
         otpHash: submittedHash,
         consumedAt: null,
         expiresAt: { $gt: new Date() },
-        attempts: { $lt: 5 },
       },
       { $set: { consumedAt: new Date() } },
       { new: true }

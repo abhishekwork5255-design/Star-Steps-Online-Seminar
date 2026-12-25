@@ -16,8 +16,9 @@ const REMINDER_INTERVAL_MS = 60 * 60 * 1000;
 const RETRY_INTERVAL_MS = 5 * 60 * 1000;
 const LEASE_DURATION_MS = 2 * 60 * 1000;
 
-let schedulerStarted = false;
-let processing = false;
+let schedulerTimer: ReturnType<typeof setInterval> | null = null;
+let activeRun: Promise<void> | null = null;
+let stopping = false;
 
 const getReminderConfig = async () => {
   const automation = await Automation.findOne({ key: "payment_reminder" });
@@ -375,31 +376,47 @@ export const processDueReminder = async () => {
   }
 };
 
-const processReminders = async () => {
-  if (processing) return;
-  processing = true;
-
+const processBatch = async () => {
   try {
     // Process a small batch on each polling cycle.
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 10 && !stopping; i++) {
       const processed = await processDueReminder();
       if (!processed) break;
     }
   } catch (error) {
     console.error("Payment reminder scheduler error:", error);
-  } finally {
-    processing = false;
   }
 };
 
-export const startPaymentReminderScheduler = () => {
-  if (schedulerStarted) return;
+const processReminders = async () => {
+  if (activeRun || stopping) return;
 
-  schedulerStarted = true;
+  activeRun = processBatch();
+  await activeRun;
+  activeRun = null;
+};
+
+export const startPaymentReminderScheduler = () => {
+  if (schedulerTimer) return;
+
+  stopping = false;
   console.log("Payment reminder scheduler started.");
 
   void processReminders();
-  setInterval(() => {
+  schedulerTimer = setInterval(() => {
     void processReminders();
   }, CHECK_INTERVAL_MS);
+};
+
+/** Starts no further reminders and waits for the current one to be recorded. */
+export const stopPaymentReminderScheduler = async () => {
+  stopping = true;
+
+  if (schedulerTimer) {
+    clearInterval(schedulerTimer);
+    schedulerTimer = null;
+    console.log("Payment reminder scheduler stopped.");
+  }
+
+  await activeRun;
 };
