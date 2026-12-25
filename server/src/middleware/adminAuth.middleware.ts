@@ -19,7 +19,16 @@ export const requireAdminSession = (
   }
 
   try {
-    jwt.verify(token, secret);
+    const payload = jwt.verify(token, secret);
+
+    if (
+      typeof payload !== "object" ||
+      payload === null ||
+      payload.role !== "admin"
+    ) {
+      throw new Error("Invalid admin session role");
+    }
+
     next();
   } catch {
     res.clearCookie(ADMIN_COOKIE);

@@ -4,3 +4,17 @@ dist/
 .env.*
 !.env.example
 .DS_Store
+
+# Local backups (kept on disk, never committed)
+backups/
+.safe-backups/
+server/security-backup-*/
+*.bak
+*.before-*
+*.pre-hardening-*
+*.pre-document-cleanup-*
+*.document-fix-*
+*.brace-fix-backup
+*-backup-20[0-9][0-9]*
+*.backup-20[0-9][0-9]*
+*.backup-fix-20[0-9][0-9]*

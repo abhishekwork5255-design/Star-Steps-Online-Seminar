@@ -7,6 +7,8 @@ import Registration from "../models/Registration.js";
 import Payment from "../models/Payment.js";
 import SeminarSession from "../models/SeminarSession.js";
 import SeminarAttendance from "../models/SeminarAttendance.js";
+import RegistrationJourneyEvent from "../models/RegistrationJourneyEvent.js";
+import { purgeArtifactsIfRegistrationDeleted } from "../services/registrations/registration-artifacts.service.js";
 import { requireAdminSession } from "../middleware/adminAuth.middleware.js";
 import { requireSeminarStudent } from "../middleware/seminarPortalAuth.middleware.js";
 import {
@@ -39,6 +41,42 @@ function sameSeminar(
   );
 }
 
+
+async function recordJourneyEvent(input: {
+  registration: {
+    _id: mongoose.Types.ObjectId;
+    trackingId?: string;
+    studentId?: string;
+  };
+  stage: string;
+  event: string;
+  description: string;
+  idempotencyKey: string;
+  occurredAt?: Date;
+  metadata?: Record<string, unknown>;
+}) {
+  if (input.registration.trackingId) await RegistrationJourneyEvent.updateOne(
+    { idempotencyKey: input.idempotencyKey },
+    {
+      $setOnInsert: {
+        registrationId: input.registration._id,
+        trackingId: input.registration.trackingId,
+        studentId: input.registration.studentId || "",
+        stage: input.stage,
+        event: input.event,
+        description: input.description,
+        source: "system",
+        actor: "system",
+        metadata: input.metadata || {},
+        occurredAt: input.occurredAt || new Date(),
+      },
+    },
+    { upsert: true }
+  );
+
+  // The registration may have been permanently deleted during this request.
+  await purgeArtifactsIfRegistrationDeleted(input.registration._id);
+}
 
 // LIVEKIT: signed webhook for reliable student attendance
 router.post("/webhook", async (req: Request & { rawBody?: Buffer }, res) => {
@@ -167,9 +205,36 @@ router.post("/webhook", async (req: Request & { rawBody?: Buffer }, res) => {
           "code" in error &&
           (error as { code?: number }).code === 11000
         ) {
+          try {
+            await recordJourneyEvent({
+              registration,
+              stage: "Seminar Joined",
+              event: "seminar.participant_joined",
+              description: "Student joined the live seminar.",
+              idempotencyKey: `livekit-join:${event.id}`,
+              occurredAt: joinedAt,
+              metadata: { sessionId, runId, livekitEventId: event.id },
+            });
+          } catch (journeyError) {
+            console.error("Join journey event recording failed:", journeyError);
+          }
           return res.status(200).json({ success: true, duplicate: true });
         }
         throw error;
+      }
+
+      try {
+        await recordJourneyEvent({
+          registration,
+          stage: "Seminar Joined",
+          event: "seminar.participant_joined",
+          description: "Student joined the live seminar.",
+          idempotencyKey: `livekit-join:${event.id}`,
+          occurredAt: joinedAt,
+          metadata: { sessionId, runId, livekitEventId: event.id },
+        });
+      } catch (journeyError) {
+        console.error("Join journey event recording failed:", journeyError);
       }
 
       return res.status(200).json({ success: true, recorded: "joined" });
@@ -214,6 +279,27 @@ router.post("/webhook", async (req: Request & { rawBody?: Buffer }, res) => {
       },
       { returnDocument: "after" },
     );
+
+    if (updated) {
+      try {
+        await recordJourneyEvent({
+          registration,
+          stage: "Seminar Left",
+          event: "seminar.participant_left",
+          description: "Student left the live seminar.",
+          idempotencyKey: `livekit-leave:${event.id}`,
+          occurredAt: leftAt,
+          metadata: {
+            sessionId,
+            runId,
+            durationSeconds,
+            livekitEventId: event.id,
+          },
+        });
+      } catch (journeyError) {
+        console.error("Leave journey event recording failed:", journeyError);
+      }
+    }
 
     return res.status(200).json({
       success: true,
@@ -462,6 +548,38 @@ router.post("/admin/sessions/:sessionId/end", requireAdminSession, async (req, r
     }
 
     await session.save();
+
+    try {
+      const registrations = await Registration.find({
+        status: "registered",
+        seminarName: session.seminarName,
+        seminarDate: session.seminarDate,
+        seminarTime: session.seminarTime,
+        seminarSlot: session.seminarSlot,
+      }).select("_id trackingId studentId");
+
+      for (const registration of registrations) {
+        try {
+          await recordJourneyEvent({
+            registration,
+            stage: "Seminar Completed",
+            event: "seminar.session_ended",
+            description: "The seminar session was completed.",
+            idempotencyKey: `seminar-ended:${String(session._id)}:${String(registration._id)}`,
+            occurredAt: endedAt,
+            metadata: { sessionId: String(session._id) },
+          });
+        } catch (journeyError) {
+          console.error(
+            "Seminar completion journey event recording failed:",
+            String(registration._id),
+            journeyError
+          );
+        }
+      }
+    } catch (journeyError) {
+      console.error("Seminar completion journey lookup failed:", journeyError);
+    }
 
     return res.json({ success: true, message: "Seminar session ended.", session });
   } catch (error) {

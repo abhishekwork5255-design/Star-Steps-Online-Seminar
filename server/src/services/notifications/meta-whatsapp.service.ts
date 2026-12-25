@@ -1,6 +1,13 @@
 export const isWhatsAppDryRun = () =>
   process.env.WHATSAPP_DRY_RUN !== "false";
 
+export const normalizeWhatsAppDestination = (destination: string) => {
+  let formatted = destination.trim().replace(/[^\d]/g, "");
+  if (/^0\d{9,14}$/.test(formatted)) formatted = `91${formatted.slice(1)}`;
+  if (/^\d{10}$/.test(formatted)) formatted = `91${formatted}`;
+  return formatted;
+};
+
 interface MetaDocumentHeader {
   url: string;
   filename: string;
@@ -29,8 +36,7 @@ export const sendMetaWhatsAppTemplate = async ({
   button,
 }: MetaTemplateOptions) => {
   if (isWhatsAppDryRun()) {
-    console.log(`[WhatsApp DRY RUN] Template suppressed: ${templateName}`);
-    return { success: true, dryRun: true };
+    throw new Error(`WhatsApp live delivery is disabled (WHATSAPP_DRY_RUN=true): ${templateName}`);
   }
 
   const accessToken = process.env.META_WHATSAPP_ACCESS_TOKEN;
@@ -41,7 +47,7 @@ export const sendMetaWhatsAppTemplate = async ({
     throw new Error("Meta WhatsApp configuration is incomplete");
   }
 
-  const formattedPhone = destination.replace(/\D/g, "");
+  const formattedPhone = normalizeWhatsAppDestination(destination);
 
   if (!/^\d{8,15}$/.test(formattedPhone)) {
     throw new Error("Invalid destination phone number");
@@ -127,13 +133,26 @@ export const sendMetaWhatsAppTemplate = async ({
   }
 
   if (!response.ok) {
-    throw new Error(
-      `Meta WhatsApp API failed (${response.status}): ${responseText}`
-    );
+    const parsed = typeof result === "object" && result !== null
+      ? result as { error?: { code?: number; message?: string } }
+      : undefined;
+    const code = parsed?.error?.code;
+    const description = parsed?.error?.message || responseText;
+    throw new Error(`Meta WhatsApp API failed (${response.status}${code ? `, code ${code}` : ""}): ${description}`);
+  }
+
+  const parsedResponse = result as {
+    messages?: Array<{ id?: string }>;
+  };
+  const providerMessageId = parsedResponse.messages?.[0]?.id;
+  if (!providerMessageId) {
+    throw new Error("Meta WhatsApp API accepted the request but returned no message ID");
   }
 
   return {
     success: true,
+    providerMessageId,
+    destination: formattedPhone,
     response: result,
   };
 };
@@ -149,8 +168,7 @@ export const sendMetaWhatsApp = async ({
   message,
 }: MetaWhatsAppTextOptions) => {
   if (isWhatsAppDryRun()) {
-    console.log("[WhatsApp DRY RUN] Text message suppressed.");
-    return { success: true, dryRun: true };
+    throw new Error("WhatsApp live delivery is disabled (WHATSAPP_DRY_RUN=true)");
   }
 
   const accessToken = process.env.META_WHATSAPP_ACCESS_TOKEN;
@@ -161,7 +179,7 @@ export const sendMetaWhatsApp = async ({
     throw new Error("Meta WhatsApp configuration is incomplete");
   }
 
-  const formattedPhone = destination.replace(/\D/g, "");
+  const formattedPhone = normalizeWhatsAppDestination(destination);
 
   if (!/^\d{8,15}$/.test(formattedPhone)) {
     throw new Error("Invalid destination phone number");
@@ -191,13 +209,24 @@ export const sendMetaWhatsApp = async ({
   const responseText = await response.text();
 
   if (!response.ok) {
-    throw new Error(
-      `Meta WhatsApp API failed (${response.status}): ${responseText}`
-    );
+    let result: unknown = responseText;
+    try { result = JSON.parse(responseText); } catch {}
+    const parsed = typeof result === "object" && result !== null
+      ? result as { error?: { code?: number; message?: string } }
+      : undefined;
+    throw new Error(`Meta WhatsApp API failed (${response.status}${parsed?.error?.code ? `, code ${parsed.error.code}` : ""}): ${parsed?.error?.message || responseText}`);
+  }
+
+  const result = JSON.parse(responseText);
+  const providerMessageId = result.messages?.[0]?.id;
+  if (!providerMessageId) {
+    throw new Error("Meta WhatsApp API accepted the request but returned no message ID");
   }
 
   return {
     success: true,
-    response: JSON.parse(responseText),
+    providerMessageId,
+    destination: formattedPhone,
+    response: result,
   };
 };

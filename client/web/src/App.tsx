@@ -13,8 +13,195 @@ import PhoneInput from "react-phone-number-input";
 import "react-phone-number-input/style.css";
 import "./App.css";
 import AdminDashboard from "./AdminDashboard";
+import SeminarAccess from "./components/seminar/SeminarAccess";
+
+interface PaymentConfirmation {
+  registrationId: string;
+  studentId: string;
+  studentName: string;
+  email: string;
+  phone: string;
+  seminarSlot: string;
+  amount: number;
+  currency: string;
+  paymentId: string;
+  status: string;
+}
+
+interface PaymentOrder {
+  success: true;
+  orderId: string;
+  amount: number;
+  currency: string;
+  keyId: string;
+}
+
+interface ResumePaymentOrder extends PaymentOrder {
+  student: {
+    name: string;
+    email: string;
+    phone: string;
+  };
+}
+
+interface RazorpayPaymentResponse {
+  razorpay_payment_id: string;
+  razorpay_order_id: string;
+  razorpay_signature: string;
+}
+
+interface RazorpayFailureResponse {
+  error?: {
+    code?: string;
+    description?: string;
+    source?: string;
+    step?: string;
+    reason?: string;
+    metadata?: {
+      order_id?: string;
+      payment_id?: string;
+    };
+  };
+}
+
+interface RazorpayOptions {
+  key: string;
+  amount: number;
+  currency: string;
+  name: string;
+  description: string;
+  order_id: string;
+  prefill: {
+    name: string;
+    email: string;
+    contact: string;
+  };
+  theme: { color: string };
+  handler: (response: RazorpayPaymentResponse) => void | Promise<void>;
+  modal: { ondismiss: () => void };
+}
+
+interface RazorpayInstance {
+  on: (
+    event: "payment.failed",
+    handler: (response: RazorpayFailureResponse) => void
+  ) => void;
+  open: () => void;
+}
+
+interface RazorpayConstructor {
+  new (options: RazorpayOptions): RazorpayInstance;
+}
+
+declare global {
+  interface Window {
+    Razorpay?: RazorpayConstructor;
+  }
+}
 
 const API_URL = import.meta.env.VITE_API_URL || "https://star-steps-online-seminar.onrender.com/api/v1";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function responseMessage(value: unknown, fallback: string): string {
+  return isRecord(value) && isNonEmptyString(value.message)
+    ? value.message
+    : fallback;
+}
+
+async function readJson(response: Response): Promise<unknown> {
+  try {
+    const data: unknown = await response.json();
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+function isPaymentOrder(value: unknown): value is PaymentOrder {
+  return (
+    isRecord(value) &&
+    value.success === true &&
+    isNonEmptyString(value.orderId) &&
+    typeof value.amount === "number" &&
+    Number.isFinite(value.amount) &&
+    isNonEmptyString(value.currency) &&
+    isNonEmptyString(value.keyId)
+  );
+}
+
+function isResumePaymentOrder(value: unknown): value is ResumePaymentOrder {
+  if (!isRecord(value)) return false;
+  const student = value.student;
+
+  return (
+    isPaymentOrder(value) &&
+    isRecord(student) &&
+    typeof student.name === "string" &&
+    typeof student.email === "string" &&
+    typeof student.phone === "string"
+  );
+}
+
+function isPaymentConfirmation(value: unknown): value is PaymentConfirmation {
+  return (
+    isRecord(value) &&
+    isNonEmptyString(value.registrationId) &&
+    typeof value.studentId === "string" &&
+    typeof value.studentName === "string" &&
+    typeof value.email === "string" &&
+    typeof value.phone === "string" &&
+    typeof value.seminarSlot === "string" &&
+    typeof value.amount === "number" &&
+    Number.isFinite(value.amount) &&
+    isNonEmptyString(value.currency) &&
+    isNonEmptyString(value.paymentId) &&
+    isNonEmptyString(value.status)
+  );
+}
+
+function isPaymentVerificationResponse(
+  value: unknown
+): value is { success: true; confirmation: PaymentConfirmation } {
+  return (
+    isRecord(value) &&
+    value.success === true &&
+    isPaymentConfirmation(value.confirmation)
+  );
+}
+
+interface RegistrationResponse {
+  success: true;
+  registration: { _id?: string; id?: string };
+}
+
+function isRegistrationResponse(value: unknown): value is RegistrationResponse {
+  if (!isRecord(value) || value.success !== true || !isRecord(value.registration)) {
+    return false;
+  }
+
+  return (
+    isNonEmptyString(value.registration._id) ||
+    isNonEmptyString(value.registration.id)
+  );
+}
+
+function isRazorpayPaymentResponse(
+  value: unknown
+): value is RazorpayPaymentResponse {
+  return (
+    isRecord(value) &&
+    isNonEmptyString(value.razorpay_payment_id) &&
+    isNonEmptyString(value.razorpay_order_id) &&
+    isNonEmptyString(value.razorpay_signature)
+  );
+}
 
 const SEMINAR_DETAILS = {
   courseName: "Airline Customer Care Executive / Ground Staff",
@@ -82,9 +269,12 @@ function MessageCircleIcon() { return <Users />; }
 
 
 function PaymentSuccessPage() {
-  const [confirmation] = useState<any>(() => {
+  const [confirmation] = useState<PaymentConfirmation | null>(() => {
     try {
-      return JSON.parse(sessionStorage.getItem("starsteps_payment_confirmation") || "null");
+      const stored: unknown = JSON.parse(
+        sessionStorage.getItem("starsteps_payment_confirmation") || "null"
+      );
+      return isPaymentConfirmation(stored) ? stored : null;
     } catch {
       return null;
     }
@@ -144,7 +334,7 @@ function PaymentSuccessPage() {
 
         <div className="confirmation-email-note">
           <CheckCircle2 size={18} />
-          <p>Your payment receipt has been processed for <strong>{confirmation.email}</strong>. Please check your inbox for the email and attached PDF receipt.</p>
+          <p>Your payment confirmation is recorded for <strong>{confirmation.email}</strong>. Receipt delivery is handled separately; please check your inbox or contact support if you need help.</p>
         </div>
 
         <div className="confirmation-actions">
@@ -163,7 +353,7 @@ function PaymentResumePage() {
   const [message, setMessage] = useState(
     "Continue securely to complete your seminar registration payment."
   );
-  const [orderData, setOrderData] = useState<any>(null);
+  const [orderData, setOrderData] = useState<ResumePaymentOrder | null>(null);
 
   const startResumePayment = async () => {
     if (!/^[a-f0-9]{64}$/i.test(token)) {
@@ -179,14 +369,14 @@ function PaymentResumePage() {
 
       if (!currentOrder) {
         const loaded = await new Promise<boolean>((resolve) => {
-          if ((window as any).Razorpay) {
+          if (window.Razorpay) {
             resolve(true);
             return;
           }
 
           const script = document.createElement("script");
           script.src = "https://checkout.razorpay.com/v1/checkout.js";
-          script.onload = () => resolve(true);
+          script.onload = () => resolve(Boolean(window.Razorpay));
           script.onerror = () => resolve(false);
           document.body.appendChild(script);
         });
@@ -203,20 +393,24 @@ function PaymentResumePage() {
           }
         );
 
-        const data = await response.json();
+        const data = await readJson(response);
 
         if (!response.ok) {
-          throw new Error(data.message || "Unable to resume payment.");
+          throw new Error(responseMessage(data, "Unable to resume payment."));
+        }
+
+        if (!isResumePaymentOrder(data)) {
+          throw new Error("The payment service returned an invalid order.");
         }
 
         currentOrder = data;
         setOrderData(data);
       } else {
-        if (!(window as any).Razorpay) {
+        if (!window.Razorpay) {
           const loaded = await new Promise<boolean>((resolve) => {
             const script = document.createElement("script");
             script.src = "https://checkout.razorpay.com/v1/checkout.js";
-            script.onload = () => resolve(true);
+            script.onload = () => resolve(Boolean(window.Razorpay));
             script.onerror = () => resolve(false);
             document.body.appendChild(script);
           });
@@ -227,7 +421,12 @@ function PaymentResumePage() {
         }
       }
 
-      const checkout = new (window as any).Razorpay({
+      const RazorpayCheckout = window.Razorpay;
+      if (!RazorpayCheckout) {
+        throw new Error("Unable to load payment checkout. Please try again.");
+      }
+
+      const options: RazorpayOptions = {
         key: currentOrder.keyId,
         amount: currentOrder.amount,
         currency: currentOrder.currency,
@@ -240,7 +439,12 @@ function PaymentResumePage() {
           contact: currentOrder.student?.phone || "",
         },
         theme: { color: "#1677d2" },
-        handler: async (paymentResponse: any) => {
+        handler: async (paymentResponse) => {
+          if (!isRazorpayPaymentResponse(paymentResponse)) {
+            setMessage("The payment service returned an invalid payment response.");
+            return;
+          }
+
           setLoading(true);
           setMessage("Verifying your payment...");
 
@@ -251,13 +455,15 @@ function PaymentResumePage() {
               body: JSON.stringify(paymentResponse),
             });
 
-            const verifyData = await verifyResponse.json();
+            const verifyData = await readJson(verifyResponse);
 
             if (!verifyResponse.ok) {
-              throw new Error(verifyData.message || "Payment verification failed.");
+              throw new Error(
+                responseMessage(verifyData, "Payment verification failed.")
+              );
             }
 
-            if (!verifyData.confirmation) {
+            if (!isPaymentVerificationResponse(verifyData)) {
               throw new Error(
                 "Payment was verified, but confirmation details could not be loaded. Please contact support."
               );
@@ -285,9 +491,10 @@ function PaymentResumePage() {
             setLoading(false);
           },
         },
-      });
+      };
+      const checkout = new RazorpayCheckout(options);
 
-      checkout.on("payment.failed", (response: any) => {
+      checkout.on("payment.failed", (response) => {
         setMessage(
           response?.error?.description ||
             "Payment failed. Please try again."
@@ -364,10 +571,7 @@ function PaymentResumePage() {
   );
 }
 
-function App() {
-  if (window.location.pathname === "/admin") return <AdminDashboard />;
-  if (window.location.pathname === "/payment-success") return <PaymentSuccessPage />;
-  if (window.location.pathname.startsWith("/pay/")) return <PaymentResumePage />;
+function HomePage() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState("");
@@ -392,14 +596,14 @@ function App() {
 
   const loadRazorpayScript = (): Promise<boolean> => {
     return new Promise((resolve) => {
-      if ((window as any).Razorpay) {
+      if (window.Razorpay) {
         resolve(true);
         return;
       }
 
       const script = document.createElement("script");
       script.src = "https://checkout.razorpay.com/v1/checkout.js";
-      script.onload = () => resolve(true);
+      script.onload = () => resolve(Boolean(window.Razorpay));
       script.onerror = () => resolve(false);
       document.body.appendChild(script);
     });
@@ -422,13 +626,19 @@ function App() {
         body: JSON.stringify({ registrationId }),
       });
 
-      const orderData = await orderResponse.json();
+      const orderData = await readJson(orderResponse);
 
       if (!orderResponse.ok) {
-        throw new Error(orderData.message || "Unable to create payment order");
+        throw new Error(
+          responseMessage(orderData, "Unable to create payment order")
+        );
       }
 
-      const options = {
+      if (!isPaymentOrder(orderData)) {
+        throw new Error("The payment service returned an invalid order.");
+      }
+
+      const options: RazorpayOptions = {
         key: orderData.keyId,
         amount: orderData.amount,
         currency: orderData.currency,
@@ -441,7 +651,12 @@ function App() {
           contact: form.phone,
         },
         theme: { color: "#1677d2" },
-        handler: async (response: any) => {
+        handler: async (response) => {
+          if (!isRazorpayPaymentResponse(response)) {
+            setMessage("The payment service returned an invalid payment response.");
+            return;
+          }
+
           try {
             const verifyResponse = await fetch(`${API_URL}/payments/verify`, {
               method: "POST",
@@ -449,13 +664,15 @@ function App() {
               body: JSON.stringify(response),
             });
 
-            const verifyData = await verifyResponse.json();
+            const verifyData = await readJson(verifyResponse);
 
             if (!verifyResponse.ok) {
-              throw new Error(verifyData.message || "Payment verification failed");
+              throw new Error(
+                responseMessage(verifyData, "Payment verification failed")
+              );
             }
 
-            if (!verifyData.confirmation) {
+            if (!isPaymentVerificationResponse(verifyData)) {
               throw new Error("Payment verified, but confirmation details could not be loaded. Please contact support.");
             }
 
@@ -478,10 +695,13 @@ function App() {
         },
       };
 
-      const RazorpayCheckout = (window as any).Razorpay;
+      const RazorpayCheckout = window.Razorpay;
+      if (!RazorpayCheckout) {
+        throw new Error("Unable to load payment checkout. Please try again.");
+      }
       const checkout = new RazorpayCheckout(options);
 
-      checkout.on("payment.failed", (response: any) => {
+      checkout.on("payment.failed", (response) => {
         setMessage(
           response?.error?.description ||
             "Payment failed. You can try again using Pay Now."
@@ -515,15 +735,18 @@ function App() {
         }),
       });
 
-      const data = await response.json();
+      const data = await readJson(response);
 
       if (!response.ok) {
-        throw new Error(data.message || "Registration failed");
+        throw new Error(responseMessage(data, "Registration failed"));
+      }
+
+      if (!isRegistrationResponse(data)) {
+        throw new Error("Registration was successful, but its ID was not returned.");
       }
 
       const registrationId =
-        data.registration?._id || data.registration?.id;
-
+        data.registration._id || data.registration.id;
       if (!registrationId) {
         throw new Error("Registration was successful, but its ID was not returned.");
       }
@@ -1028,6 +1251,15 @@ function App() {
       </footer>
     </div>
   );
+}
+
+function App() {
+  const path = window.location.pathname;
+  if (path === "/seminar/access") return <SeminarAccess />;
+  if (path === "/admin") return <AdminDashboard />;
+  if (path === "/payment-success") return <PaymentSuccessPage />;
+  if (/^\/pay\/[^/]+\/?$/.test(path)) return <PaymentResumePage />;
+  return <HomePage />;
 }
 
 export default App;

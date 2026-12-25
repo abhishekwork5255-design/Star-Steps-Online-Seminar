@@ -3,6 +3,9 @@ import mongoose, { Schema, Document } from "mongoose";
 export interface IRegistration extends Document {
   studentName: string;
   studentId?: string;
+  trackingId?: string;
+  createdAt?: Date;
+  updatedAt?: Date;
   student?: mongoose.Types.ObjectId;
   parentName?: string;
   phone: string;
@@ -15,10 +18,19 @@ export interface IRegistration extends Document {
   seminarSlot: string;
   status: string;
   source: string;
+  paymentOrderLockToken?: string;
+  paymentOrderLockUntil?: Date | null;
 }
 
 const RegistrationSchema = new Schema<IRegistration>(
   {
+    trackingId: {
+      type: String,
+      trim: true,
+      immutable: true,
+      unique: true,
+      sparse: true,
+    },
     studentId: {
       type: String,
       trim: true,
@@ -79,6 +91,14 @@ const RegistrationSchema = new Schema<IRegistration>(
     source: {
       type: String,
       default: "website",
+    },
+    paymentOrderLockToken: {
+      type: String,
+      default: "",
+    },
+    paymentOrderLockUntil: {
+      type: Date,
+      default: null,
     },
   },
   { timestamps: true }

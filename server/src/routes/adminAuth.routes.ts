@@ -3,8 +3,11 @@ import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import rateLimit from "express-rate-limit";
 import { ADMIN_COOKIE, requireAdminSession } from "../middleware/adminAuth.middleware.js";
+import { requireAllowedAdminOrigin } from "../middleware/adminOrigin.middleware.js";
 
 const router = Router();
+
+router.use(requireAllowedAdminOrigin);
 
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,

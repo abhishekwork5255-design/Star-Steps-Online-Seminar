@@ -1,5 +1,6 @@
 import Student from "../../models/Student.js";
 import StudentCounter from "../../models/StudentCounter.js";
+import type mongoose from "mongoose";
 
 function getCurrentIndianYear(): number {
   const parts = new Intl.DateTimeFormat("en-IN", {
@@ -18,7 +19,7 @@ function normalizeStudentName(name: string): string {
   return name.trim().replace(/\s+/g, " ").toLowerCase();
 }
 
-async function generateStudentId(): Promise<{
+async function generateStudentId(session?: mongoose.ClientSession): Promise<{
   studentId: string;
   year: number;
 }> {
@@ -31,6 +32,7 @@ async function generateStudentId(): Promise<{
       returnDocument: "after",
       upsert: true,
       setDefaultsOnInsert: true,
+      ...(session ? { session } : {}),
     }
   );
 
@@ -41,7 +43,8 @@ async function generateStudentId(): Promise<{
 
 export async function getOrCreateStudent(
   studentName: string,
-  email: string
+  email: string,
+  session?: mongoose.ClientSession
 ) {
   const cleanName = studentName.trim().replace(/\s+/g, " ");
   const emailNormalized = normalizeEmail(email);
@@ -56,24 +59,31 @@ export async function getOrCreateStudent(
     studentNameNormalized,
   };
 
-  const existing = await Student.findOne(identity);
+  const existing = await Student.findOne(identity).session(session ?? null);
 
   if (existing) {
     return existing;
   }
 
-  const { studentId, year } = await generateStudentId();
+  const { studentId, year } = await generateStudentId(session);
 
   try {
-    return await Student.create({
-      studentId,
-      studentName: cleanName,
-      studentNameNormalized,
-      email: emailNormalized,
-      emailNormalized,
-      idYear: year,
-    });
+    const [created] = await Student.create(
+      [{
+        studentId,
+        studentName: cleanName,
+        studentNameNormalized,
+        email: emailNormalized,
+        emailNormalized,
+        idYear: year,
+      }],
+      session ? { session } : {}
+    );
+    return created;
   } catch (error: unknown) {
+    // The failed write aborted the caller's transaction; let it retry or fail.
+    if (session) throw error;
+
     // A concurrent request may have created the same student.
     const duplicate = await Student.findOne(identity);
 
