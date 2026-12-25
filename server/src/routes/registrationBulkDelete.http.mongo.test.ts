@@ -241,6 +241,15 @@ test("rejects unauthenticated, non-admin and foreign-origin requests", async () 
     403
   );
   assert.equal(await Registration.countDocuments(), 1);
+
+  const list = (headers: Record<string, string>) =>
+    fetch(`${baseUrl}/api/v1/registrations`, { headers });
+  const anonymous = await list({});
+  assert.equal(anonymous.status, 401);
+  assert.doesNotMatch(await anonymous.text(), /example\.com/);
+  const admin = await list({ cookie: cookie() });
+  assert.equal(admin.status, 200);
+  assert.equal(((await admin.json()) as any).count, 1);
 });
 
 test("rejects empty, malformed and oversized selections", async () => {
@@ -628,6 +637,28 @@ test("a failure at the last step rolls everything back and a retry succeeds", as
   const afterDelete = await snapshot();
   assert.equal((await remove([String(registration._id)])).status, 404);
   assert.deepEqual(await snapshot(), afterDelete);
+  await assertNoLocksHeld();
+});
+
+test("a database without transaction support fails safely", async () => {
+  const student = await makeStudent();
+  const registration = await makeRegistration(student);
+  await makePayment(registration._id, "created");
+  const before = await snapshot();
+  const unsupported = mock.method(mongoose.mongo.ClientSession.prototype, "withTransaction", async () => {
+    throw new mongoose.mongo.MongoServerError({
+      code: 20, message: "Transaction numbers are only allowed on a replica set member or mongos",
+    });
+  });
+  try {
+    const { status, body } = await remove([String(registration._id)]);
+    assert.equal(status, 500);
+    assert.equal(body.success, false);
+    assert.equal(unsupported.mock.callCount(), 1);
+  } finally {
+    unsupported.mock.restore();
+  }
+  assert.deepEqual(await snapshot(), before);
   await assertNoLocksHeld();
 });
 
