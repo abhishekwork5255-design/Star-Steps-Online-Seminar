@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import dotenv from "dotenv";
+import { productionEnv } from "./config/productionEnv.fixture.js";
 import mongoose, { Types } from "mongoose";
 import Payment from "./models/Payment.js";
 import RazorpayWebhookEvent from "./models/RazorpayWebhookEvent.js";
@@ -65,7 +66,7 @@ const freePort = async () => {
 /** Starts the real server with both background jobs on, and waits until it exits. */
 const run = async (
   port: string | number,
-  options: { fault?: string; onOutput?: (output: string, stop: () => void) => void } = {}
+  options: { fault?: string; env?: Record<string, string>; onOutput?: (output: string, stop: () => void) => void } = {}
 ) => {
   const child = spawn(
     process.execPath,
@@ -76,11 +77,13 @@ const run = async (
         PATH: process.env.PATH,
         HOME: process.env.HOME,
         DOTENV_CONFIG_PATH: "/dev/null",
-        NODE_ENV: "production",
+        ...productionEnv,
         PORT: String(port),
         MONGODB_URI: testUri.toString(),
         ENABLE_PAYMENT_REMINDER_SCHEDULER: "true",
+        ENABLE_RECEIPT_RETRY_SCHEDULER: "true",
         LISTEN_FAULT: options.fault ?? "",
+        ...options.env,
       },
     }
   );
@@ -165,12 +168,23 @@ test("a missing permission stops the start and names the error", async () => {
   assert.doesNotMatch(result.output, /already in use/);
 });
 
+test("incomplete production settings stop the start before the database is opened", async () => {
+  const result = await run(await freePort(), { env: { ADMIN_SESSION_SECRET: "too-short-value", RAZORPAY_MODE: "live" } });
+  assert.equal(result.code, 1);
+  assert.match(result.output, /ADMIN_SESSION_SECRET must have at least 32 characters/);
+  assert.match(result.output, /RAZORPAY_KEY_ID does not belong to RAZORPAY_MODE=live/);
+  assert.doesNotMatch(result.output, /too-short-value|MongoDB connected|API running/);
+});
+
 test("an invalid port stops the start and names the error", async () => {
-  for (const port of ["70000", "not-a-port"]) {
-    const result = await run(port);
-    await assertCleanFailure(result);
-    assert.match(result.output, /ERR_SOCKET_BAD_PORT/);
-  }
+  const result = await run("70000");
+  await assertCleanFailure(result);
+  assert.match(result.output, /ERR_SOCKET_BAD_PORT/);
+
+  const text = await run("not-a-port");
+  assert.equal(text.code, 1);
+  assert.match(text.output, /PORT must be a number/);
+  assert.doesNotMatch(text.output, /MongoDB connected|API running/);
 });
 
 test("a stop signal while the port is opening starts no jobs", async () => {
@@ -187,6 +201,25 @@ test("a stop signal while the port is opening starts no jobs", async () => {
   assert.equal(result.code, 0, result.output);
   assert.match(result.output, /Graceful shutdown completed/);
   assert.doesNotMatch(result.output, NOT_STARTED);
+  await assertNoJobsRan();
+});
+
+test("in production both schedulers stay off unless set to exactly true", async () => {
+  for (const value of ["", "false", "1", "TRUE"]) {
+    let stopped = false;
+    const result = await run(await freePort(), {
+      env: { ENABLE_PAYMENT_REMINDER_SCHEDULER: value, ENABLE_RECEIPT_RETRY_SCHEDULER: value, ENABLE_RAZORPAY_WEBHOOK_WORKER: "false" },
+      onOutput: (output, stop) => {
+        if (stopped || !output.includes("worker disabled")) return;
+        stopped = true; // A second signal would end the process at once.
+        stop();
+      },
+    });
+    assert.equal(result.code, 0, result.output);
+    assert.match(result.output, /Payment reminder scheduler disabled/);
+    assert.match(result.output, /Receipt retry scheduler disabled/);
+    assert.doesNotMatch(result.output, /scheduler started/);
+  }
   await assertNoJobsRan();
 });
 
@@ -212,7 +245,7 @@ test("a normal start reports the API first, then starts the jobs", async () => {
   assert.equal(await health, 200);
   assert.equal(result.killedBy, null, result.output);
   assert.equal(result.code, 0, result.output);
-  const order = ["API running", "scheduler started", "worker started", "MONGODB_CLOSED state=0"].map(
+  const order = ["API running", "reminder scheduler started", "retry scheduler started", "worker started", "MONGODB_CLOSED state=0"].map(
     (text) => result.output.indexOf(text)
   );
   assert.ok(order.every((position) => position >= 0), result.output);

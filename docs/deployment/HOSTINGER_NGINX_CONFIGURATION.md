@@ -1,6 +1,6 @@
 # Nginx Configuration
 
-Configuration for `starsteps.in`. It contains no secrets. It was tested locally with Ubuntu 24.04's Nginx package (1.24.0), but not on a real server: see the [validation report](HOSTINGER_NGINX_VALIDATION_REPORT.md). Always run `sudo nginx -t` before reloading.
+Configuration for `starsteps.in`. It contains no secrets. It was tested locally with Ubuntu 24.04's Nginx package (1.24.0) and with Nginx 1.30.9 in a container, but not on a real server: see the [validation report](HOSTINGER_NGINX_VALIDATION_REPORT.md). Always run `sudo nginx -t` before reloading.
 
 ## Files
 
@@ -11,17 +11,18 @@ Browser ── 80/443 ── Nginx ─┬─ starsteps.in      → files in /srv
                             └─ any other name    → refused
 ```
 
-| File | Context | Contents |
-|---|---|---|
-| `/etc/nginx/nginx.conf` | Main and `http` | Ubuntu's file, **not edited**. It loads `conf.d/*.conf` first, then `sites-enabled/*` |
-| `/etc/nginx/conf.d/starsteps-common.conf` | `http` | Maps, log format, rate-limit zones |
-| `/etc/nginx/snippets/starsteps-tls.conf` | `server` | Certificate and TLS versions |
-| `/etc/nginx/snippets/starsteps-web-headers.conf` | `location` | Website security headers |
-| `/etc/nginx/snippets/starsteps-proxy.conf` | `location` | Forwarding to the API |
-| `/etc/nginx/sites-available/starsteps-acme` | `server` | Temporary, HTTP only, for the first certificate |
-| `/etc/nginx/sites-available/starsteps` | `server` | Final website and API |
+The configuration is kept in [`deployment/nginx`](../../deployment/README.md). Edit it there, not only on the server.
 
-Only one of the two site files is enabled at a time. No `upstream` block is needed for a single Node.js process.
+| File in `deployment/nginx` | Place on the server | Contents |
+|---|---|---|
+| `conf.d/starsteps.conf` | `/etc/nginx/conf.d/` | Log format, rate-limit zones, website and API |
+| `snippets/starsteps-tls.conf` | `/etc/nginx/snippets/` | Certificate and TLS versions |
+| `snippets/starsteps-web-headers.conf` | `/etc/nginx/snippets/` | Website security headers |
+| `snippets/starsteps-proxy.conf` | `/etc/nginx/snippets/` | Forwarding to the API |
+| `bootstrap/starsteps-acme.conf` | `/etc/nginx/conf.d/`, temporarily | HTTP only, for the first certificate |
+| `nginx.conf`, `Dockerfile` | Not used | Only for the optional container |
+
+Ubuntu's own `/etc/nginx/nginx.conf` is not edited. It loads `conf.d/*.conf`. Only one of the two `starsteps` files may be in `conf.d` at a time. No `upstream` block is needed for a single Node.js process.
 
 Values taken from the application:
 
@@ -47,102 +48,21 @@ for f in web api; do
 done
 ```
 
-Save as `/etc/nginx/conf.d/starsteps-common.conf`:
+Copy the snippets. `/srv/starsteps/setup` holds an exported copy of `deployment/` (section 6.6 of the deployment guide):
 
-```nginx
-# Leave out query strings and hide payment-link tokens in access logs.
-map $request_uri $starsteps_log_path {
-    default                            "-";
-    "~*^/pay/"                         "/pay/[hidden]";
-    "~*^/api/v1/payments/resume/"      "/api/v1/payments/resume/[hidden]";
-    "~^(?<starsteps_path>[^?]*)"       $starsteps_path;
-}
-
-log_format starsteps '$remote_addr [$time_local] "$request_method $starsteps_log_path" '
-                     '$status $body_bytes_sent $request_time';
-
-# Limit only POST requests. An empty key is not counted.
-map $request_method $starsteps_post_key {
-    default "";
-    POST    $binary_remote_addr;
-}
-
-limit_req_zone $starsteps_post_key zone=starsteps_public:10m rate=30r/m;
-limit_req_zone $starsteps_post_key zone=starsteps_orders:10m rate=30r/m;
-limit_req_status 429;
-
-# Blocked requests appear in the access log as 429. At the default level the error
-# log would also record them, with the full address.
-limit_req_log_level warn;
-
-# Lets the website read Nginx's own 429 message. Empty for every other origin.
-map $http_origin $starsteps_cors_origin {
-    default                "";
-    "https://starsteps.in" $http_origin;
-}
+```bash
+sudo install -m 644 /srv/starsteps/setup/deployment/nginx/snippets/*.conf /etc/nginx/snippets/
 ```
 
-Save as `/etc/nginx/snippets/starsteps-tls.conf`. The certificate files do not exist until section 2 is finished:
-
-```nginx
-ssl_certificate     /etc/letsencrypt/live/starsteps.in/fullchain.pem;
-ssl_certificate_key /etc/letsencrypt/live/starsteps.in/privkey.pem;
-ssl_protocols       TLSv1.2 TLSv1.3;
-server_tokens       off;
-```
-
-Save as `/etc/nginx/snippets/starsteps-web-headers.conf`:
-
-```nginx
-add_header X-Content-Type-Options "nosniff" always;
-add_header X-Frame-Options "DENY" always;
-add_header Referrer-Policy "strict-origin-when-cross-origin" always;
-add_header Permissions-Policy "camera=(self), microphone=(self), display-capture=(self), geolocation=()" always;
-add_header Strict-Transport-Security "max-age=86400" always;
-add_header Content-Security-Policy-Report-Only "default-src 'self'; script-src 'self' https://*.razorpay.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://*.razorpay.com; media-src 'self' blob:; worker-src 'self' blob:; connect-src 'self' https://api.starsteps.in https://*.razorpay.com https://*.livekit.cloud wss://*.livekit.cloud; frame-src https://*.razorpay.com; object-src 'none'; base-uri 'self'; form-action 'self' https://*.razorpay.com; frame-ancestors 'none'" always;
-```
-
-Save as `/etc/nginx/snippets/starsteps-proxy.conf`:
-
-```nginx
-proxy_pass http://127.0.0.1:5001;
-proxy_http_version 1.1;
-proxy_set_header Connection "";
-proxy_set_header Host $host;
-proxy_set_header X-Real-IP $remote_addr;
-proxy_set_header X-Forwarded-For $remote_addr;
-proxy_set_header X-Forwarded-Proto $scheme;
-proxy_set_header X-Forwarded-Host "";
-proxy_set_header Forwarded "";
-proxy_connect_timeout 5s;
-proxy_read_timeout 120s;
-```
+The certificate files named in `starsteps-tls.conf` do not exist until section 2 is finished.
 
 `X-Forwarded-For` is replaced, not extended, so visitors cannot supply a false address. The API trusts this value for its rate limits, so do not remove or change this line. See section 1 of the [deployment guide](HOSTINGER_VPS_DEPLOYMENT.md). The two empty values remove headers that visitors could forge. Other headers, including `Authorization`, cookies and webhook signatures, pass through unchanged, and so does the request body.
 
 ## 2. Temporary configuration for the first certificate
 
-Save as `/etc/nginx/sites-available/starsteps-acme`:
-
-```nginx
-server {
-    listen 80;
-    listen [::]:80;
-    server_name starsteps.in www.starsteps.in api.starsteps.in;
-
-    location /.well-known/acme-challenge/ {
-        root /var/www/letsencrypt;
-    }
-
-    location / {
-        return 404;
-    }
-}
-```
-
 ```bash
 sudo install -d -m 755 /var/www/letsencrypt
-sudo ln -s /etc/nginx/sites-available/starsteps-acme /etc/nginx/sites-enabled/starsteps-acme
+sudo install -m 644 /srv/starsteps/setup/deployment/nginx/bootstrap/starsteps-acme.conf /etc/nginx/conf.d/
 sudo rm /etc/nginx/sites-enabled/default       # removes only the link to Ubuntu's sample site
 sudo nginx -t && sudo systemctl reload nginx
 ```
@@ -166,143 +86,11 @@ sudo certbot renew --dry-run
 
 ## 3. Full configuration
 
-After the certificate exists, save as `/etc/nginx/sites-available/starsteps`:
-
-```nginx
-# HTTP: certificate checks, otherwise redirect to HTTPS
-server {
-    listen 80;
-    listen [::]:80;
-    server_name starsteps.in www.starsteps.in api.starsteps.in;
-    server_tokens off;
-    access_log /var/log/nginx/starsteps-web.log starsteps;
-
-    location /.well-known/acme-challenge/ {
-        root /var/www/letsencrypt;
-    }
-
-    location / {
-        return 301 https://$host$request_uri;
-    }
-}
-
-# Refuse unknown host names
-server {
-    listen 80 default_server;
-    listen [::]:80 default_server;
-    listen 443 ssl default_server;
-    listen [::]:443 ssl default_server;
-    server_name _;
-    # Ubuntu's nginx.conf still lists TLS 1.0 and 1.1
-    ssl_protocols TLSv1.2 TLSv1.3;
-    ssl_reject_handshake on;
-    access_log /var/log/nginx/starsteps-web.log starsteps;
-    return 444;
-}
-
-# www to the main address
-server {
-    listen 443 ssl;
-    listen [::]:443 ssl;
-    server_name www.starsteps.in;
-
-    include snippets/starsteps-tls.conf;
-
-    access_log /var/log/nginx/starsteps-web.log starsteps;
-    add_header Strict-Transport-Security "max-age=86400" always;
-    return 301 https://starsteps.in$request_uri;
-}
-
-# Website
-server {
-    listen 443 ssl;
-    listen [::]:443 ssl;
-    server_name starsteps.in;
-
-    include snippets/starsteps-tls.conf;
-
-    root  /srv/starsteps/current/client/web/dist;
-    index index.html;
-    access_log /var/log/nginx/starsteps-web.log starsteps;
-
-    gzip on;
-    gzip_vary on;
-    gzip_min_length 1024;
-    gzip_types text/css text/javascript application/javascript application/json image/svg+xml;
-
-    # Hidden files such as .htaccess, and source maps
-    location ~ (/\.|\.map$) {
-        return 404;
-    }
-
-    # File names change with every build
-    location /assets/ {
-        include snippets/starsteps-web-headers.conf;
-        add_header Cache-Control "public, max-age=31536000, immutable" always;
-        try_files $uri =404;
-    }
-
-    location / {
-        include snippets/starsteps-web-headers.conf;
-        add_header Cache-Control "no-cache" always;
-        try_files $uri /index.html;
-    }
-}
-
-# API and webhooks
-server {
-    listen 443 ssl;
-    listen [::]:443 ssl;
-    server_name api.starsteps.in;
-
-    include snippets/starsteps-tls.conf;
-
-    client_max_body_size 128k;
-    access_log /var/log/nginx/starsteps-api.log starsteps;
-
-    # Express ignores letter case and a final slash, so these patterns do too.
-    location ~* ^/api/v1/registrations/?$ {
-        limit_req zone=starsteps_public burst=120 nodelay;
-        include snippets/starsteps-proxy.conf;
-    }
-
-    location ~* ^/api/v1/payments/create-order/?$ {
-        limit_req zone=starsteps_orders burst=120 nodelay;
-        include snippets/starsteps-proxy.conf;
-    }
-
-    # The address contains a payment-link token, so keep it out of the error log.
-    location ~* ^/api/v1/payments/resume/ {
-        error_log /var/log/nginx/error.log crit;
-        limit_req zone=starsteps_orders burst=120 nodelay;
-        include snippets/starsteps-proxy.conf;
-    }
-
-    # Used only when Nginx blocks a request. The API's own 429 answers are not changed.
-    error_page 429 @rate_limited;
-    location @rate_limited {
-        default_type application/json;
-        add_header Access-Control-Allow-Origin $starsteps_cors_origin always;
-        add_header Vary Origin always;
-        add_header Retry-After 60 always;
-        return 429 '{"success":false,"message":"Too many requests from this network. Please wait a minute and try again."}';
-    }
-
-    location /api/v1/ {
-        include snippets/starsteps-proxy.conf;
-    }
-
-    location / {
-        return 404;
-    }
-}
-```
-
-Switch from the temporary site to the final one:
+After the certificate exists, replace the temporary file with the final one:
 
 ```bash
-sudo ln -s /etc/nginx/sites-available/starsteps /etc/nginx/sites-enabled/starsteps
-sudo rm /etc/nginx/sites-enabled/starsteps-acme      # removes only the link
+sudo rm /etc/nginx/conf.d/starsteps-acme.conf      # the original stays in the repository
+sudo install -m 644 /srv/starsteps/setup/deployment/nginx/conf.d/starsteps.conf /etc/nginx/conf.d/
 sudo nginx -t && sudo systemctl reload nginx
 ```
 

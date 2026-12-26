@@ -9,8 +9,18 @@ import SeminarSession from "../models/SeminarSession.js";
 import SeminarAttendance from "../models/SeminarAttendance.js";
 import RegistrationJourneyEvent from "../models/RegistrationJourneyEvent.js";
 import { purgeArtifactsIfRegistrationDeleted } from "../services/registrations/registration-artifacts.service.js";
-import { requireAdminSession } from "../middleware/adminAuth.middleware.js";
+import { SeminarError, createSeminarSession, liveRoomRefusal } from "../services/seminars/seminar.service.js";
+import { currentAdmin, requireAdminSession, requirePermission } from "../middleware/adminAuth.middleware.js";
+import { requireAllowedAdminOrigin } from "../middleware/adminOrigin.middleware.js";
 import { requireSeminarStudent } from "../middleware/seminarPortalAuth.middleware.js";
+import { recordAudit } from "../services/admin/audit.service.js";
+import {
+  accessRefusal,
+  enforceSeminarAccess,
+  getSeminarAccess,
+  mayJoin,
+} from "../services/access/seminar-access.service.js";
+import AccessGrant from "../models/AccessGrant.js";
 import {
   createParticipantToken,
   createRoomIfMissing,
@@ -21,18 +31,24 @@ const router = Router();
 
 function sameSeminar(
   registration: {
+    seminar?: mongoose.Types.ObjectId | null;
     seminarName: string;
     seminarDate: string;
     seminarTime: string;
     seminarSlot: string;
   },
   session: {
+    seminarId?: mongoose.Types.ObjectId | null;
     seminarName: string;
     seminarDate: string;
     seminarTime: string;
     seminarSlot: string;
   }
 ) {
+  if (registration.seminar || session.seminarId) {
+    return String(registration.seminar) === String(session.seminarId);
+  }
+  // Both are from before managed seminars.
   return (
     registration.seminarName === session.seminarName &&
     registration.seminarDate === session.seminarDate &&
@@ -78,6 +94,33 @@ async function recordJourneyEvent(input: {
   await purgeArtifactsIfRegistrationDeleted(input.registration._id);
 }
 
+/** The room is empty, so a visit that is still open lost its "left" event. */
+async function closeOpenVisits(roomName?: string, createdAt?: bigint) {
+  if (!roomName) return;
+  const session = await SeminarSession.findOne({ roomName }).select("_id").lean();
+  if (!session) return;
+  const leftAt = createdAt ? new Date(Number(createdAt) * 1000) : new Date();
+  const open = await SeminarAttendance.find({
+    sessionId: session._id,
+    status: "joined",
+    // The room may have been opened again since.
+    joinedAt: { $lte: leftAt },
+  }).select("joinedAt").lean();
+
+  for (const visit of open) {
+    await SeminarAttendance.updateOne(
+      { _id: visit._id, status: "joined" },
+      {
+        $set: {
+          status: "left",
+          leftAt,
+          durationSeconds: Math.floor((leftAt.getTime() - visit.joinedAt.getTime()) / 1000),
+        },
+      }
+    );
+  }
+}
+
 // LIVEKIT: signed webhook for reliable student attendance
 router.post("/webhook", async (req: Request & { rawBody?: Buffer }, res) => {
   const apiKey = process.env.LIVEKIT_API_KEY;
@@ -105,6 +148,16 @@ router.post("/webhook", async (req: Request & { rawBody?: Buffer }, res) => {
       success: false,
       message: "Invalid LiveKit webhook signature.",
     });
+  }
+
+  if (event.event === "room_finished") {
+    try {
+      await closeOpenVisits(event.room?.name, event.createdAt);
+      return res.status(200).json({ success: true });
+    } catch (error) {
+      console.error("Unable to close attendance of a finished room:", error);
+      return res.status(500).json({ success: false, message: "Unable to process attendance event." });
+    }
   }
 
   if (
@@ -163,13 +216,19 @@ router.post("/webhook", async (req: Request & { rawBody?: Buffer }, res) => {
       return res.status(200).json({ success: true, ignored: true });
     }
 
-    const payment = await Payment.findOne({
-      registrationId: registration._id,
-      status: "paid",
-    }).select("_id").lean();
+    // Attendance stays complete: a visit also counts if access ended during it.
+    const hadAccess =
+      (await Payment.exists({ registrationId: registration._id, status: "paid" })) ||
+      (await AccessGrant.exists({ registrationId: registration._id }));
 
-    if (!payment) {
+    if (!hadAccess) {
       return res.status(200).json({ success: true, ignored: true });
+    }
+
+    // A room token issued before a refund stays valid for minutes. LiveKit sends
+    // this event when it is used, and the student is disconnected again.
+    if (event.event === "participant_joined") {
+      await enforceSeminarAccess(registration._id as mongoose.Types.ObjectId);
     }
 
     const eventTime = event.createdAt
@@ -185,6 +244,24 @@ router.post("/webhook", async (req: Request & { rawBody?: Buffer }, res) => {
       const joinedAt = participant.joinedAtMs && participant.joinedAtMs > 0n
         ? new Date(Number(participant.joinedAtMs))
         : eventTime;
+
+      // "Left" may arrive first; it then recorded the whole visit already.
+      if (await SeminarAttendance.exists({
+        sessionId: session._id, runId, registrationId: registration._id, joinedAt, status: "left",
+      })) {
+        await recordJourneyEvent({
+          registration,
+          stage: "Seminar Joined",
+          event: "seminar.participant_joined",
+          description: "Student joined the live seminar.",
+          idempotencyKey: `livekit-join:${event.id}`,
+          occurredAt: joinedAt,
+          metadata: { sessionId, runId, livekitEventId: event.id },
+        }).catch((journeyError) =>
+          console.error("Join journey event recording failed:", journeyError)
+        );
+        return res.status(200).json({ success: true, duplicate: true });
+      }
 
       try {
         await SeminarAttendance.create({
@@ -256,7 +333,43 @@ router.post("/webhook", async (req: Request & { rawBody?: Buffer }, res) => {
     }).sort({ joinedAt: -1 });
 
     if (!openAttendance) {
-      return res.status(200).json({ success: true, ignored: true });
+      const run = session.runs.find((item) => item.runId === runId);
+      const visit = {
+        sessionId: session._id, runId, registrationId: registration._id, joinedAt: participantJoinedAt,
+      };
+      if (!run || !participantJoinedAt || (await SeminarAttendance.exists(visit))) {
+        return res.status(200).json({ success: true, ignored: true });
+      }
+
+      // The "joined" event is late or lost, but this event has both times.
+      // The unique joinEventId keeps a repeated delivery from adding a second visit.
+      await SeminarAttendance.updateOne(
+        { joinEventId: `from-leave:${event.id}` },
+        {
+          $setOnInsert: {
+            ...visit,
+            runNumber: run.runNumber,
+            studentId: registration.studentId || "",
+            studentName: registration.studentName,
+            participantIdentity: participant.identity,
+            leftAt,
+            durationSeconds: Math.max(0, Math.floor((leftAt.getTime() - participantJoinedAt.getTime()) / 1000)),
+            status: "left",
+            leaveEventId: event.id,
+          },
+        },
+        { upsert: true }
+      );
+      await recordJourneyEvent({
+        registration,
+        stage: "Seminar Left",
+        event: "seminar.participant_left",
+        description: "Student left the live seminar.",
+        idempotencyKey: `livekit-leave:${event.id}`,
+        occurredAt: leftAt,
+        metadata: { sessionId, runId, livekitEventId: event.id },
+      });
+      return res.status(200).json({ success: true, recorded: "left" });
     }
 
     const durationSeconds = Math.max(
@@ -316,7 +429,7 @@ router.post("/webhook", async (req: Request & { rawBody?: Buffer }, res) => {
 });
 
 // ADMIN: list sessions
-router.get("/admin/sessions", requireAdminSession, async (_req, res) => {
+router.get("/admin/sessions", requireAdminSession, requirePermission("live"), async (_req, res) => {
   try {
     const sessions = await SeminarSession.find()
       .sort({ seminarDate: 1, seminarTime: 1 })
@@ -333,7 +446,7 @@ router.get("/admin/sessions", requireAdminSession, async (_req, res) => {
 });
 
 // ADMIN: create a scheduled session for an existing registered seminar slot
-router.post("/admin/sessions", requireAdminSession, async (req, res) => {
+router.post("/admin/sessions", requireAdminSession, requirePermission("live"), requireAllowedAdminOrigin, async (req, res) => {
   try {
     const { seminarName, seminarDate, seminarTime, seminarSlot } = req.body || {};
 
@@ -358,7 +471,7 @@ router.post("/admin/sessions", requireAdminSession, async (req, res) => {
     const matchingRegistration = await Registration.findOne({
       ...details,
       status: "registered",
-    }).select("_id");
+    }).select("_id seminar").sort({ seminar: -1 });
 
     if (!matchingRegistration) {
       return res.status(404).json({
@@ -376,6 +489,11 @@ router.post("/admin/sessions", requireAdminSession, async (req, res) => {
       });
     }
 
+    if (matchingRegistration.seminar) {
+      const session = await createSeminarSession(matchingRegistration.seminar);
+      return res.status(201).json({ success: true, session });
+    }
+
     const session = await SeminarSession.create({
       ...details,
       roomName: `starsteps-${randomUUID()}`,
@@ -385,6 +503,9 @@ router.post("/admin/sessions", requireAdminSession, async (req, res) => {
 
     return res.status(201).json({ success: true, session });
   } catch (error) {
+    if (error instanceof SeminarError) {
+      return res.status(error.status).json({ success: false, message: error.message });
+    }
     if (
       typeof error === "object" &&
       error !== null &&
@@ -406,16 +527,19 @@ router.post("/admin/sessions", requireAdminSession, async (req, res) => {
 });
 
 // ADMIN: start a session and create its LiveKit room
-router.post("/admin/sessions/:sessionId/start", requireAdminSession, async (req, res) => {
+router.post("/admin/sessions/:sessionId/start", requireAdminSession, requirePermission("live"), requireAllowedAdminOrigin, async (req, res) => {
   try {
     if (!mongoose.isValidObjectId(req.params.sessionId)) {
       return res.status(400).json({ success: false, message: "Invalid session ID." });
     }
 
-    const session = await SeminarSession.findById(req.params.sessionId);
+    let session = await SeminarSession.findById(req.params.sessionId);
     if (!session) {
       return res.status(404).json({ success: false, message: "Session not found." });
     }
+
+    const refusal = await liveRoomRefusal(session.seminarId);
+    if (refusal) return res.status(409).json({ success: false, message: refusal });
 
     if (session.status !== "live") {
       await createRoomIfMissing(session.roomName, session.capacity || 101);
@@ -424,23 +548,34 @@ router.post("/admin/sessions/:sessionId/start", requireAdminSession, async (req,
       const runId = randomUUID();
       const nextRunNumber = (session.runs?.length || 0) + 1;
 
-      session.runs = session.runs || [];
-      session.runs.push({
-        runId,
-        runNumber: nextRunNumber,
-        startedAt: now,
-        status: "live",
-      });
-      session.currentRunId = runId;
-      session.status = "live";
-      session.startedAt = now;
-      session.endedAt = undefined;
-      session.capacity = 101;
-      await session.save();
+      // Only one of two simultaneous clicks starts a run.
+      const started = await SeminarSession.findOneAndUpdate(
+        {
+          _id: session._id,
+          status: { $ne: "live" },
+          currentRunId: session.currentRunId ?? null,
+        },
+        {
+          $push: {
+            runs: { runId, runNumber: nextRunNumber, startedAt: now, status: "live" },
+          },
+          $set: { currentRunId: runId, status: "live", startedAt: now, capacity: 101 },
+          $unset: { endedAt: "" },
+        },
+        { returnDocument: "after" }
+      );
+      session = started ?? (await SeminarSession.findById(session._id));
+      if (!session || session.status !== "live") {
+        return res.status(409).json({
+          success: false,
+          message: "This session was changed or cancelled. Refresh and try again.",
+        });
+      }
     } else {
       await createRoomIfMissing(session.roomName, session.capacity || 101);
     }
 
+    await recordAudit(currentAdmin(res), { action: "live.started", targetType: "seminar session", targetId: session._id });
     return res.json({
       success: true,
       message: "Seminar session is live.",
@@ -459,6 +594,7 @@ router.post("/admin/sessions/:sessionId/start", requireAdminSession, async (req,
 router.get(
   "/admin/sessions/:sessionId/host-token",
   requireAdminSession,
+  requirePermission("live"),
   async (req, res) => {
     try {
       if (!mongoose.isValidObjectId(req.params.sessionId)) {
@@ -506,7 +642,7 @@ router.get(
 );
 
 // ADMIN: end the room and disconnect participants
-router.post("/admin/sessions/:sessionId/end", requireAdminSession, async (req, res) => {
+router.post("/admin/sessions/:sessionId/end", requireAdminSession, requirePermission("live"), requireAllowedAdminOrigin, async (req, res) => {
   try {
     if (!mongoose.isValidObjectId(req.params.sessionId)) {
       return res.status(400).json({ success: false, message: "Invalid session ID." });
@@ -553,10 +689,15 @@ router.post("/admin/sessions/:sessionId/end", requireAdminSession, async (req, r
     try {
       const registrations = await Registration.find({
         status: "registered",
-        seminarName: session.seminarName,
-        seminarDate: session.seminarDate,
-        seminarTime: session.seminarTime,
-        seminarSlot: session.seminarSlot,
+        ...(session.seminarId
+          ? { seminar: session.seminarId }
+          : {
+              seminar: null,
+              seminarName: session.seminarName,
+              seminarDate: session.seminarDate,
+              seminarTime: session.seminarTime,
+              seminarSlot: session.seminarSlot,
+            }),
       }).select("_id trackingId studentId");
 
       for (const registration of registrations) {
@@ -582,6 +723,7 @@ router.post("/admin/sessions/:sessionId/end", requireAdminSession, async (req, r
       console.error("Seminar completion journey lookup failed:", journeyError);
     }
 
+    await recordAudit(currentAdmin(res), { action: "live.ended", targetType: "seminar session", targetId: session._id });
     return res.json({ success: true, message: "Seminar session ended.", session });
   } catch (error) {
     console.error("Unable to end seminar session:", error);
@@ -618,12 +760,8 @@ router.get("/student/sessions", requireSeminarStudent, async (req, res) => {
       });
     }
 
-    const payment = await Payment.findOne({
-      registrationId: registration._id,
-      status: "paid",
-    }).select("_id").lean();
-
-    if (!payment) {
+    // After a refund, the student still sees the recorded attendance here, but gets no room token.
+    if ((await getSeminarAccess(registration._id as mongoose.Types.ObjectId)) === "unpaid") {
       return res.status(403).json({
         success: false,
         message: "Confirmed payment is required.",
@@ -698,16 +836,9 @@ router.post("/student/token", requireSeminarStudent, async (req, res) => {
       });
     }
 
-    const payment = await Payment.findOne({
-      registrationId: registration._id,
-      status: "paid",
-    }).select("_id").lean();
-
-    if (!payment) {
-      return res.status(403).json({
-        success: false,
-        message: "Confirmed payment is required to join.",
-      });
+    const access = await getSeminarAccess(registration._id as mongoose.Types.ObjectId);
+    if (!mayJoin(access)) {
+      return res.status(403).json({ success: false, message: accessRefusal(access) });
     }
 
     const session = await SeminarSession.findOne({
@@ -722,6 +853,13 @@ router.post("/student/token", requireSeminarStudent, async (req, res) => {
       });
     }
 
+    if (await liveRoomRefusal(session.seminarId)) {
+      return res.status(404).json({
+        success: false,
+        message: "No live session is available for this registration.",
+      });
+    }
+
     const token = await createParticipantToken({
       identity: `student-${String(registration._id)}`,
       name: registration.studentName,
@@ -729,8 +867,8 @@ router.post("/student/token", requireSeminarStudent, async (req, res) => {
       role: "student",
       metadata: {
         role: "student",
+        // Every participant can read this, so it holds only what the webhook needs.
         registrationId: String(registration._id),
-        studentId: registration.studentId || "",
         sessionId: String(session._id),
         runId: session.currentRunId || "",
       },

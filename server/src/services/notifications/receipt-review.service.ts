@@ -2,6 +2,26 @@ import type mongoose from "mongoose";
 import Payment from "../../models/Payment.js";
 
 /**
+ * Every paid payment that an administrator should look at: no receipt on any
+ * channel, or a review still open. A payment verified moments ago is left out
+ * while its first delivery is running.
+ */
+export const listUndeliveredReceipts = () =>
+  Payment.find({
+    status: "paid",
+    $or: [
+      { receiptReviewStatus: "pending" },
+      {
+        receiptReviewStatus: { $ne: "resolved" },
+        receiptSent: { $ne: true },
+        receiptEmailSent: { $ne: true },
+        receiptWhatsAppSent: { $ne: true },
+        $or: [{ receiptNextAttemptAt: null }, { receiptNextAttemptAt: { $lte: new Date() } }],
+      },
+    ],
+  });
+
+/**
  * Marks paid payments that never got a receipt on any channel for admin
  * review. Idempotent; reviews that were already resolved are not reopened.
  */
@@ -35,6 +55,7 @@ export const resolveReceiptReview = async (
       $set: {
         receiptReviewStatus: "resolved",
         receiptReviewResolution: resolution,
+        receiptNextAttemptAt: null,
         receiptReviewUpdatedAt: new Date(),
       },
     },

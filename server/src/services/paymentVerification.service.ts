@@ -21,6 +21,12 @@ export type PaymentVerificationResult =
   | { status: "paid"; payment: VerificationPayment; newlyPaid: boolean }
   | { status: "conflict" };
 
+/**
+ * Saved together with the paid status, so a receipt is still noticed if the
+ * server stops before sending it. Normal delivery finishes long before this.
+ */
+const RECEIPT_CHECK_DELAY_MS = 10 * 60 * 1000;
+
 export const createPaymentVerificationService = (
   store: PaymentVerificationStore
 ) => {
@@ -38,6 +44,7 @@ export const createPaymentVerificationService = (
         $set: {
           razorpayPaymentId,
           status: "paid",
+          receiptNextAttemptAt: new Date(Date.now() + RECEIPT_CHECK_DELAY_MS),
           remindersStopped: true,
           reminderNextAt: null,
           reminderLeaseUntil: null,

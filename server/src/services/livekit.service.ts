@@ -1,4 +1,4 @@
-import { AccessToken, RoomServiceClient } from "livekit-server-sdk";
+import { AccessToken, RoomConfiguration, RoomServiceClient } from "livekit-server-sdk";
 
 function liveKitConfig() {
   const rawUrl = process.env.LIVEKIT_URL;
@@ -19,7 +19,12 @@ export function getRoomService() {
   return new RoomServiceClient(host, apiKey, apiSecret);
 }
 
-export async function createRoomIfMissing(roomName: string, capacity = 100) {
+/** 100 students and the host. */
+export const ROOM_CAPACITY = 101;
+const EMPTY_TIMEOUT_SECONDS = 300;
+const DEPARTURE_TIMEOUT_SECONDS = 30;
+
+export async function createRoomIfMissing(roomName: string, capacity = ROOM_CAPACITY) {
   const service = getRoomService();
   const existing = await service.listRooms([roomName]);
 
@@ -27,9 +32,9 @@ export async function createRoomIfMissing(roomName: string, capacity = 100) {
 
   return service.createRoom({
     name: roomName,
-    maxParticipants: Math.min(101, Math.max(1, capacity)),
-    emptyTimeout: 300,
-    departureTimeout: 30,
+    maxParticipants: Math.min(ROOM_CAPACITY, Math.max(1, capacity)),
+    emptyTimeout: EMPTY_TIMEOUT_SECONDS,
+    departureTimeout: DEPARTURE_TIMEOUT_SECONDS,
   });
 }
 
@@ -46,6 +51,15 @@ export async function createParticipantToken(input: {
     identity: input.identity,
     name: input.name,
     ttl: "10m",
+  });
+
+  // LiveKit closes an empty room and opens it again for the next person. Without
+  // this, the reopened room would have no participant limit.
+  token.roomConfig = new RoomConfiguration({
+    name: input.roomName,
+    maxParticipants: ROOM_CAPACITY,
+    emptyTimeout: EMPTY_TIMEOUT_SECONDS,
+    departureTimeout: DEPARTURE_TIMEOUT_SECONDS,
   });
 
   token.metadata = JSON.stringify(input.metadata || {});

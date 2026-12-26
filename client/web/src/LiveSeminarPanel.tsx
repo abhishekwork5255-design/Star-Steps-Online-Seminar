@@ -1,3 +1,4 @@
+import { API_URL } from "./apiUrl";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Room,
@@ -23,9 +24,6 @@ import {
   WifiOff,
 } from "lucide-react";
 
-const API_URL =
-  import.meta.env.VITE_API_URL ||
-  "https://star-steps-online-seminar.onrender.com/api/v1";
 
 type Registration = {
   _id: string;

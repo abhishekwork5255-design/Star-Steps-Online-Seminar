@@ -16,22 +16,41 @@ import {
   type VerificationPayment,
 } from "../services/paymentVerification.service.js";
 import crypto from "crypto";
-import Razorpay from "razorpay";
+import { getRazorpay } from "../services/razorpayClient.js";
+import { reconcileSoon } from "../services/paymentReconciliation.service.js";
+import { paymentOrderLimiter } from "../middleware/publicRateLimit.middleware.js";
 import Payment from "../models/Payment.js";
 import PaymentSettings from "../models/PaymentSettings.js";
 import Registration from "../models/Registration.js";
 import RegistrationJourneyEvent from "../models/RegistrationJourneyEvent.js";
 import { deliverPaymentReceipt } from "../services/notifications/payment-receipt-delivery.service.js";
 import {
+  isReceiptRetryEnabled,
+  recordVerificationDelivery,
+} from "../services/notifications/receipt-retry.service.js";
+import { createOrderReceipt } from "../services/orderReceipt.service.js";
+import {
   flagUndeliveredReceipts,
+  listUndeliveredReceipts,
   resolveReceiptReview,
 } from "../services/notifications/receipt-review.service.js";
+import {
+  flagDuplicatePayment,
+  resolveDuplicatePayment,
+} from "../services/duplicatePayment.service.js";
+import { SeminarError, paymentRefusal } from "../services/seminars/seminar.service.js";
+import { confirmSeat, holdSeatForPayment } from "../services/seminars/seat-hold.service.js";
+import { actorLabel, recordAudit } from "../services/admin/audit.service.js";
 import { z } from "zod";
-import { requireAdminSession } from "../middleware/adminAuth.middleware.js";
+import { currentAdmin, requireAdminSession, requirePermission } from "../middleware/adminAuth.middleware.js";
 import { requireAllowedAdminOrigin } from "../middleware/adminOrigin.middleware.js";
 import Automation from "../models/Automation.js";
 
 const router = Router();
+
+// Stopping reminders also touches paid records of the registration. Their
+// updatedAt is displayed as the paid date, so it must not move.
+const keepPaidDate = { timestamps: false } as const;
 
 const razorpayWebhookEvents = createRazorpayWebhookEventService();
 
@@ -54,11 +73,12 @@ const paymentOrderIdempotency = createPaymentOrderIdempotencyService({
       { sort: { createdAt: -1 } }
     ) as unknown as ActivePaymentOrder | null,
 
-  supersedePending: async (registrationId) => {
+  supersedePending: async (registrationId, exceptPaymentId) => {
     await Payment.collection.updateMany(
       {
         registrationId: registrationId as Types.ObjectId,
         status: "created",
+        ...(exceptPaymentId ? { _id: { $ne: exceptPaymentId as Types.ObjectId } } : {}),
       },
       {
         $set: {
@@ -77,21 +97,6 @@ const paymentTokenRestoration = createPaymentTokenRestorationService({
   updateOne: async (filter, update) =>
     await Payment.updateOne(filter, update),
 });
-
-const getRazorpay = () => {
-  const keyId = process.env.RAZORPAY_KEY_ID;
-  const keySecret = process.env.RAZORPAY_KEY_SECRET;
-
-  if (!keyId || !keySecret) {
-    throw new Error("Razorpay configuration is incomplete");
-  }
-
-  return {
-    instance: new Razorpay({ key_id: keyId, key_secret: keySecret }),
-    keyId,
-    keySecret,
-  };
-};
 
 const getPaymentReminderConfig = async () => {
   const automation = await Automation.findOne({ key: "payment_reminder" });
@@ -137,9 +142,9 @@ router.post("/webhook", async (req, res) => {
 
   const paymentEntity = body.payload?.payment?.entity;
   const orderEntity = body.payload?.order?.entity;
+  const refundEntity = body.payload?.refund?.entity;
 
-  const paymentId =
-    typeof paymentEntity?.id === "string" ? paymentEntity.id : "";
+  const paymentId = [refundEntity?.payment_id, paymentEntity?.id].find((id) => typeof id === "string") ?? "";
 
   const orderId =
     typeof paymentEntity?.order_id === "string"
@@ -154,6 +159,7 @@ router.post("/webhook", async (req, res) => {
       event: body.event,
       paymentId,
       orderId,
+      refundId: typeof refundEntity?.id === "string" ? refundEntity.id : "",
     });
 
     return res.status(202).json({
@@ -194,7 +200,7 @@ router.get("/fee", async (_req, res) => {
 });
 
 // ADMIN: Get payment settings
-router.get("/settings", requireAdminSession, async (_req, res) => {
+router.get("/settings", requireAdminSession, requirePermission("payments", "settings"), async (_req, res) => {
   try {
     let settings = await PaymentSettings.findOne();
 
@@ -209,7 +215,7 @@ router.get("/settings", requireAdminSession, async (_req, res) => {
 });
 
 // ADMIN: Update payment fee
-router.put("/settings", requireAdminSession, requireAllowedAdminOrigin, async (req, res) => {
+router.put("/settings", requireAdminSession, requirePermission("settings"), requireAllowedAdminOrigin, async (req, res) => {
   try {
     const seminarFee = Number(req.body.seminarFee);
 
@@ -224,9 +230,14 @@ router.put("/settings", requireAdminSession, requireAllowedAdminOrigin, async (r
 
     if (!settings) {
       settings = await PaymentSettings.create({ seminarFee });
+      await recordAudit(currentAdmin(res), { action: "payment.fee_changed", metadata: { to: seminarFee } });
     } else {
+      const before = settings.seminarFee;
       settings.seminarFee = seminarFee;
       await settings.save();
+      if (before !== seminarFee) {
+        await recordAudit(currentAdmin(res), { action: "payment.fee_changed", metadata: { from: before, to: seminarFee } });
+      }
     }
 
     res.json({ success: true, settings });
@@ -235,15 +246,15 @@ router.put("/settings", requireAdminSession, requireAllowedAdminOrigin, async (r
   }
 });
 
-// ADMIN: Paid payments whose receipt could not be delivered because the
-// registration was permanently deleted
-router.get("/receipt-reviews", requireAdminSession, async (_req, res) => {
+// ADMIN: Paid payments without a delivered receipt
+router.get("/receipt-reviews", requireAdminSession, requirePermission("payments"), async (_req, res) => {
   try {
-    const reviews = await Payment.find({ receiptReviewStatus: "pending" })
-      .select("razorpayOrderId razorpayPaymentId amount currency receiptReviewUpdatedAt")
-      .sort({ receiptReviewUpdatedAt: -1 })
+    const reviews = await listUndeliveredReceipts()
+      .select("registrationId razorpayOrderId razorpayPaymentId amount currency receiptReviewUpdatedAt receiptEmailSent receiptWhatsAppSent receiptAttempts receiptNextAttemptAt")
+      .populate("registrationId", "studentName seminarName seminarSlot email phone")
+      .sort({ receiptReviewUpdatedAt: -1, createdAt: -1 })
       .lean();
-    return res.json({ success: true, reviews });
+    return res.json({ success: true, automaticRetries: isReceiptRetryEnabled(), reviews });
   } catch (error) {
     console.error("Load receipt reviews error:", error);
     return res.status(500).json({ success: false, message: "Unable to load undelivered receipts" });
@@ -261,6 +272,7 @@ const receiptRecipientSchema = z.object({
 router.post(
   "/receipt-reviews/:paymentId/send",
   requireAdminSession,
+  requirePermission("payments"),
   requireAllowedAdminOrigin,
   async (req, res) => {
     try {
@@ -272,8 +284,10 @@ router.post(
         });
       }
 
+      const paymentId = new Types.ObjectId(String(req.params.paymentId));
+      await flagUndeliveredReceipts({ _id: paymentId });
       const payment = await Payment.findOne({
-        _id: req.params.paymentId,
+        _id: paymentId,
         status: "paid",
         receiptReviewStatus: "pending",
       });
@@ -293,13 +307,21 @@ router.post(
       }
 
       const { studentName, seminar, email, phone } = input.data;
-      const outcome = await deliverPaymentReceipt({
+      const registration = await Registration.findById(payment.registrationId);
+      const { outcome } = await deliverPaymentReceipt({
         payment,
         razorpayPaymentId: payment.razorpayPaymentId,
         paidAt: remote.created_at,
         method: remote.method,
-        recipient: { studentName, seminarSlot: seminar, seminarName: seminar, email, phone },
-        log: { redact: true },
+        recipient: {
+          studentName,
+          studentId: registration?.studentId,
+          seminarName: seminar,
+          seminarSlot: registration?.seminarSlot || "",
+          email,
+          phone,
+        },
+        log: registration ? { registrationId: registration._id } : { redact: true },
       });
 
       const failed = Object.values(outcome).some((result) => result === "failed");
@@ -314,7 +336,16 @@ router.post(
         });
       }
 
+      if (!Object.values(outcome).includes("sent")) {
+        return res.status(409).json({
+          success: false,
+          message: "WhatsApp is in dry-run mode, so nothing was sent. Enter an email address.",
+          outcome,
+        });
+      }
+
       await resolveReceiptReview(payment._id, "receipt_sent");
+      await recordAudit(currentAdmin(res), { action: "payment.receipt_sent", targetType: "payment", targetId: payment._id });
       return res.json({ success: true, outcome });
     } catch (error) {
       console.error("Reviewed receipt delivery error:", error);
@@ -327,6 +358,7 @@ router.post(
 router.post(
   "/receipt-reviews/:paymentId/resolve",
   requireAdminSession,
+  requirePermission("payments"),
   requireAllowedAdminOrigin,
   async (req, res) => {
     try {
@@ -334,12 +366,15 @@ router.post(
       if (!Types.ObjectId.isValid(id)) {
         return res.status(400).json({ success: false, message: "Invalid payment ID" });
       }
-      if (!(await resolveReceiptReview(new Types.ObjectId(id), "handled_manually"))) {
+      const paymentId = new Types.ObjectId(id);
+      await flagUndeliveredReceipts({ _id: paymentId });
+      if (!(await resolveReceiptReview(paymentId, "handled_manually"))) {
         return res.status(404).json({
           success: false,
           message: "This receipt has already been handled.",
         });
       }
+      await recordAudit(currentAdmin(res), { action: "payment.receipt_closed", targetType: "payment", targetId: paymentId });
       return res.json({ success: true });
     } catch (error) {
       console.error("Resolve receipt review error:", error);
@@ -348,18 +383,183 @@ router.post(
   }
 );
 
+// ADMIN: Razorpay events that automatic processing gave up on
+router.get("/webhook-reviews", requireAdminSession, requirePermission("payments"), async (_req, res) => {
+  try {
+    const [total, events] = await Promise.all([
+      RazorpayWebhookEvent.countDocuments({ status: "needs_review" }),
+      RazorpayWebhookEvent.find({ status: "needs_review" })
+        .select("event paymentId orderId attempts lastError receivedAt manualRetryCount lastManualRetryAt")
+        .sort({ receivedAt: -1 })
+        .limit(100)
+        .lean(),
+    ]);
+    return res.json({ success: true, total, events });
+  } catch (error) {
+    console.error("Load webhook reviews error:", error);
+    return res.status(500).json({ success: false, message: "Unable to load payment events" });
+  }
+});
+
+// ADMIN: Process such an event again. The worker still checks it with Razorpay.
+router.post(
+  "/webhook-reviews/:id/retry",
+  requireAdminSession,
+  requirePermission("payments"),
+  requireAllowedAdminOrigin,
+  async (req, res) => {
+    try {
+      const id = String(req.params.id);
+      if (!Types.ObjectId.isValid(id)) {
+        return res.status(400).json({ success: false, message: "Invalid event ID" });
+      }
+      if (!(await razorpayWebhookEvents.retry(id))) {
+        return res.status(404).json({
+          success: false,
+          message: "This payment event is no longer waiting for review.",
+        });
+      }
+      await recordAudit(currentAdmin(res), { action: "payment.event_retried", targetType: "payment event", targetId: id });
+      return res.json({ success: true });
+    } catch (error) {
+      console.error("Retry webhook event error:", error);
+      return res.status(500).json({ success: false, message: "Unable to retry the payment event" });
+    }
+  }
+);
+
+// ADMIN: Registrations that were paid more than once
+router.get("/duplicate-payments", requireAdminSession, requirePermission("payments"), async (_req, res) => {
+  try {
+    const duplicates = await Payment.find({ duplicateReviewStatus: "pending" })
+      .select("registrationId razorpayOrderId razorpayPaymentId amount currency duplicateOfPaymentId duplicateFlaggedAt")
+      .populate("registrationId", "studentName email phone")
+      .populate("duplicateOfPaymentId", "razorpayOrderId razorpayPaymentId amount currency")
+      .sort({ duplicateFlaggedAt: -1 })
+      .lean();
+    return res.json({ success: true, duplicates });
+  } catch (error) {
+    console.error("Load duplicate payments error:", error);
+    return res.status(500).json({ success: false, message: "Unable to load duplicate payments" });
+  }
+});
+
+const duplicateResolutionSchema = z.object({
+  resolution: z.enum(["refunded_manually", "no_refund_needed"]),
+  note: z.string().trim().min(1).max(500),
+}).strict();
+
+// ADMIN: Record how a duplicate was handled. This never contacts Razorpay.
+router.post(
+  "/duplicate-payments/:paymentId/resolve",
+  requireAdminSession,
+  requirePermission("payments"),
+  requireAllowedAdminOrigin,
+  async (req, res) => {
+    try {
+      const id = String(req.params.paymentId);
+      const input = duplicateResolutionSchema.safeParse(req.body);
+      if (!Types.ObjectId.isValid(id) || !input.success) {
+        return res.status(400).json({
+          success: false,
+          message: "Choose an outcome and enter a note, such as the refund ID.",
+        });
+      }
+      if (!(await resolveDuplicatePayment(new Types.ObjectId(id), input.data.resolution, input.data.note, actorLabel(currentAdmin(res))))) {
+        return res.status(404).json({
+          success: false,
+          message: "This duplicate payment has already been handled.",
+        });
+      }
+      await recordAudit(currentAdmin(res), {
+        action: "payment.duplicate_resolved", targetType: "payment", targetId: id, metadata: { resolution: input.data.resolution },
+      });
+      return res.json({ success: true });
+    } catch (error) {
+      console.error("Resolve duplicate payment error:", error);
+      return res.status(500).json({ success: false, message: "Unable to update the duplicate payment" });
+    }
+  }
+);
+
+const lateDecisionSchema = z.object({ note: z.string().trim().min(1).max(500) }).strict();
+
+// ADMIN: Give a seat to a payment that arrived too late. Refused while the seminar is full.
+router.post(
+  "/late-payments/:paymentId/confirm",
+  requireAdminSession,
+  requirePermission("payments"),
+  requireAllowedAdminOrigin,
+  async (req, res) => {
+    try {
+      const id = String(req.params.paymentId);
+      if (!Types.ObjectId.isValid(id)) return res.status(400).json({ success: false, message: "Invalid payment ID" });
+      const payment = await Payment.findOne({ _id: id, lateReviewStatus: "pending" }).select("_id").lean();
+      if (!payment) return res.status(404).json({ success: false, message: "This payment has already been handled." });
+      if ((await confirmSeat(payment._id, currentAdmin(res))) !== "confirmed") {
+        const current = await Payment.findById(payment._id).select("lateReviewReason").lean();
+        return res.status(409).json({ success: false, message: `No seat was confirmed. ${current?.lateReviewReason ?? ""}`.trim() });
+      }
+      await recordAudit(currentAdmin(res), { action: "payment.late_seat_confirmed", targetType: "payment", targetId: id });
+      return res.json({ success: true });
+    } catch (error) {
+      console.error("Confirm late payment error:", error);
+      return res.status(500).json({ success: false, message: "Unable to confirm the seat" });
+    }
+  }
+);
+
+// ADMIN: Record another outcome, such as a refund made in Razorpay. This never contacts Razorpay.
+router.post(
+  "/late-payments/:paymentId/resolve",
+  requireAdminSession,
+  requirePermission("payments"),
+  requireAllowedAdminOrigin,
+  async (req, res) => {
+    try {
+      const id = String(req.params.paymentId);
+      const input = lateDecisionSchema.safeParse(req.body);
+      if (!Types.ObjectId.isValid(id) || !input.success) {
+        return res.status(400).json({ success: false, message: "Enter a note, such as the refund ID." });
+      }
+      const result = await Payment.updateOne(
+        { _id: id, lateReviewStatus: "pending" },
+        {
+          $set: {
+            lateReviewStatus: "resolved", lateResolution: "handled_manually", lateResolutionNote: input.data.note,
+            lateResolvedAt: new Date(), lateResolvedBy: actorLabel(currentAdmin(res)),
+          },
+        },
+        keepPaidDate
+      );
+      if (!result.modifiedCount) {
+        return res.status(404).json({ success: false, message: "This payment has already been handled." });
+      }
+      await recordAudit(currentAdmin(res), { action: "payment.late_resolved", targetType: "payment", targetId: id });
+      return res.json({ success: true });
+    } catch (error) {
+      console.error("Resolve late payment error:", error);
+      return res.status(500).json({ success: false, message: "Unable to update the payment" });
+    }
+  }
+);
+
 // PUBLIC: Create Razorpay order for an existing registration
-router.post("/create-order", async (req, res) => {
+router.post("/create-order", paymentOrderLimiter, async (req, res) => {
   let lockToken: string | null = null;
   let lockedRegistrationId: string | null = null;
 
   try {
-    const { registrationId } = req.body;
+    const registrationId: unknown = req.body?.registrationId;
 
-    if (!registrationId) {
+    // An object would reach MongoDB as a query and match other registrations.
+    if (
+      typeof registrationId !== "string" ||
+      !/^[a-f0-9]{24}$/i.test(registrationId)
+    ) {
       return res.status(400).json({
         success: false,
-        message: "Registration ID is required",
+        message: "A valid registration ID is required",
       });
     }
 
@@ -381,6 +581,11 @@ router.post("/create-order", async (req, res) => {
         message: "A payment order is already being processed. Please try again shortly.",
       });
     }
+
+    // Read again: an administrator may have cancelled it before the lock.
+    const current = await Registration.findById(registration._id);
+    const refusal = current ? await paymentRefusal(current) : "Registration not found";
+    if (refusal) return res.status(409).json({ success: false, message: refusal });
 
     const alreadyPaid = await Payment.findOne({
       registrationId: registration._id,
@@ -432,6 +637,8 @@ router.post("/create-order", async (req, res) => {
       }
 
       if (decision === "blocked") {
+        // Its webhook may be lost. The worker records the payment if it is complete.
+        await reconcileSoon(activePayment._id);
         return res.status(409).json({
           success: false,
           message: "A payment for this order is already authorized or completed. Please wait while its status is verified.",
@@ -439,6 +646,7 @@ router.post("/create-order", async (req, res) => {
       }
 
       if (decision === "reuse") {
+        await holdSeatForPayment(registration._id);
         return res.json({
           success: true,
           orderId: activePayment.razorpayOrderId,
@@ -462,17 +670,27 @@ router.post("/create-order", async (req, res) => {
     const reminderConfig = await getPaymentReminderConfig();
     const { instance, keyId } = getRazorpay();
 
+    // Before the order exists, so nobody can pay for a seat that is gone.
+    await holdSeatForPayment(registration._id);
+
     const order = await instance.orders.create({
       amount: Math.round(settings.seminarFee * 100),
       currency: settings.currency || "INR",
-      receipt: `seminar_${registrationId}_${Date.now()}`,
+      receipt: createOrderReceipt("sem", registrationId),
     });
+
+    // A new order must not give the student a fresh set of reminders.
+    const mostReminded = await Payment.findOne({ registrationId: registration._id })
+      .sort({ reminderCount: -1 })
+      .select("reminderCount")
+      .lean();
 
     // Retire older pending attempts only after Razorpay creates the new order.
     await paymentOrderIdempotency.supersedePreviousOrders(registration._id);
 
     await Payment.create({
       registrationId: registration._id,
+      seminar: registration.seminar,
       razorpayOrderId: order.id,
       amount: settings.seminarFee,
       currency: settings.currency || "INR",
@@ -481,7 +699,7 @@ router.post("/create-order", async (req, res) => {
       reminderNextAt: new Date(
         Date.now() + reminderConfig.initialDelaySeconds * 1000
       ),
-      reminderCount: 0,
+      reminderCount: mostReminded?.reminderCount ?? 0,
       remindersStopped: false,
     });
 
@@ -493,6 +711,9 @@ router.post("/create-order", async (req, res) => {
       keyId,
     });
   } catch (error) {
+    if (error instanceof SeminarError) {
+      return res.status(error.status).json({ success: false, message: error.message });
+    }
     console.error("Create payment order error:", error);
     return res.status(500).json({
       success: false,
@@ -512,7 +733,7 @@ router.post("/create-order", async (req, res) => {
 
 
 // PUBLIC: Resume payment using a secure, single-use WhatsApp token
-router.post("/resume/:token/create-order", async (req, res) => {
+router.post("/resume/:token/create-order", paymentOrderLimiter, async (req, res) => {
   let consumedPaymentId = "";
   let tokenHash = "";
   let lockToken: string | null = null;
@@ -536,7 +757,8 @@ router.post("/resume/:token/create-order", async (req, res) => {
     // Read first; do not consume the single-use token before acquiring the lock.
     const tokenPayment = await Payment.findOne({
       reminderTokenHash: tokenHash,
-      status: "created",
+      // A failed attempt must not end the link: the student can try again.
+      status: { $in: ["created", "failed"] },
       remindersStopped: { $ne: true },
     });
 
@@ -557,12 +779,17 @@ router.post("/resume/:token/create-order", async (req, res) => {
       });
     }
 
+    // Checked before the link is used up. A deleted registration is handled below.
+    const linked = await Registration.findById(tokenPayment.registrationId);
+    const refusal = linked && (await paymentRefusal(linked));
+    if (refusal) return res.status(409).json({ success: false, message: refusal });
+
     // Consume only after lock acquisition. The hash condition prevents replay.
     const payment = await Payment.findOneAndUpdate(
       {
         _id: tokenPayment._id,
         reminderTokenHash: tokenHash,
-        status: "created",
+        status: { $in: ["created", "failed"] },
         remindersStopped: { $ne: true },
       },
       {
@@ -599,7 +826,8 @@ router.post("/resume/:token/create-order", async (req, res) => {
             reminderLeaseUntil: null,
             reminderTokenHash: "",
           },
-        }
+        },
+        keepPaidDate
       );
 
       return res.status(409).json({
@@ -620,7 +848,8 @@ router.post("/resume/:token/create-order", async (req, res) => {
             reminderLeaseUntil: null,
             reminderTokenHash: "",
           },
-        }
+        },
+        keepPaidDate
       );
 
       return res.status(404).json({
@@ -667,6 +896,7 @@ router.post("/resume/:token/create-order", async (req, res) => {
 
     if (decision === "blocked") {
       // Keep the resume link usable while Razorpay authorization is being reconciled.
+      await reconcileSoon(payment._id);
       await paymentTokenRestoration.restore({
         paymentId: consumedPaymentId,
         tokenHash,
@@ -678,39 +908,57 @@ router.post("/resume/:token/create-order", async (req, res) => {
       });
     }
 
+    // The outer catch restores the link if the seminar is full by now.
+    await holdSeatForPayment(registration._id);
+
     let orderId = payment.razorpayOrderId;
     let orderAmount = existingOrder.amount;
     let orderCurrency = existingOrder.currency;
     let reused = decision === "reuse";
 
+    const reminderConfig = await getPaymentReminderConfig();
+    const reminderNextAt = new Date(
+      Date.now() + reminderConfig.initialDelaySeconds * 1000
+    );
+
     if (decision === "replace") {
       const newOrder = await instance.orders.create({
         amount: Math.round(payment.amount * 100),
         currency: payment.currency || "INR",
-        receipt: `resume_${String(payment._id)}_${Date.now()}`,
+        receipt: createOrderReceipt("res", payment._id),
       });
 
-      // Retire all older pending attempts only after the new order exists.
+      // Keep the old record: a late capture on its order must still be found.
+      // The new one is saved first, so a failure cannot leave no active order.
+      const replacement = await Payment.create({
+        registrationId: payment.registrationId,
+        seminar: registration.seminar,
+        razorpayOrderId: newOrder.id,
+        amount: payment.amount,
+        currency: payment.currency || "INR",
+        status: "created",
+        orderSuperseded: false,
+        reminderNextAt,
+        reminderCount: payment.reminderCount,
+        reminderFailureCount: payment.reminderFailureCount,
+        remindersStopped: false,
+      });
       await paymentOrderIdempotency.supersedePreviousOrders(
-        payment.registrationId
+        payment.registrationId,
+        replacement._id
       );
 
       orderId = newOrder.id;
       orderAmount = newOrder.amount;
       orderCurrency = newOrder.currency;
+    } else {
+      payment.status = "created";
+      payment.orderSuperseded = false;
+      payment.remindersStopped = false;
+      payment.reminderNextAt = reminderNextAt;
+      payment.reminderLeaseUntil = null;
+      await payment.save();
     }
-
-    const reminderConfig = await getPaymentReminderConfig();
-
-    payment.razorpayOrderId = orderId;
-    payment.status = "created";
-    payment.orderSuperseded = false;
-    payment.remindersStopped = false;
-    payment.reminderNextAt = new Date(
-      Date.now() + reminderConfig.initialDelaySeconds * 1000
-    );
-    payment.reminderLeaseUntil = null;
-    await payment.save();
 
     return res.json({
       success: true,
@@ -726,7 +974,7 @@ router.post("/resume/:token/create-order", async (req, res) => {
       },
     });
   } catch (error) {
-    console.error("Resume payment error:", error);
+    if (!(error instanceof SeminarError)) console.error("Resume payment error:", error);
 
     // Restore the consumed token if order creation failed.
     if (consumedPaymentId) {
@@ -736,6 +984,9 @@ router.post("/resume/:token/create-order", async (req, res) => {
       }).catch((restoreError) => {
         console.error("Unable to restore payment token:", restoreError);
       });
+    }
+    if (error instanceof SeminarError) {
+      return res.status(error.status).json({ success: false, message: error.message });
     }
 
     return res.status(500).json({
@@ -894,8 +1145,27 @@ router.post("/verify", async (req, res) => {
           reminderLeaseUntil: null,
           reminderTokenHash: "",
         },
-      }
+      },
+      keepPaidDate
     );
+
+    // Checked on every verification, so a repeated webhook repairs a missed flag.
+    // The payment itself is valid, so a failure here must not reject it.
+    try {
+      if (await flagDuplicatePayment(payment)) {
+        console.warn(
+          `Payment ${String(payment._id)} was flagged: registration ${String(payment.registrationId)} was already paid.`
+        );
+      }
+    } catch (duplicateError) {
+      console.error("Duplicate payment check failed:", duplicateError);
+    }
+
+    // A failure here is answered with an error, so the webhook repeats it.
+    const seat = await confirmSeat(payment._id);
+    if (seat === "needs_review") {
+      console.warn(`Payment ${String(payment._id)} arrived after its seat was released and needs a decision.`);
+    }
 
     const registration = await Registration.findById(payment.registrationId);
 
@@ -928,14 +1198,20 @@ router.post("/verify", async (req, res) => {
         }
       }
 
-      await deliverPaymentReceipt({
+      const delivery = await deliverPaymentReceipt({
         payment,
         razorpayPaymentId: razorpay_payment_id,
         paidAt: razorpayPayment.created_at,
         method: razorpayPayment.method,
         recipient: registration,
+        seatConfirmed: seat === "confirmed",
         log: { registrationId: registration._id },
       });
+      // The payment is recorded, so a failure here must not reject it. The time
+      // saved with the paid status still brings an unsent receipt back.
+      await recordVerificationDelivery(payment._id, delivery).catch((error) =>
+        console.error("Recording the receipt delivery failed:", error)
+      );
     } else {
       // No verified recipient is left; keep the undelivered receipt visible.
       await flagUndeliveredReceipts({ _id: payment._id });
@@ -949,7 +1225,12 @@ router.post("/verify", async (req, res) => {
         studentName: registration?.studentName || "",
         email: registration?.email || "",
         phone: registration?.phone || "",
+        seminarName: registration?.seminarName || "",
         seminarSlot: registration?.seminarSlot || "",
+        // The payment may finish after the seminar was cancelled.
+        registrationCancelled: registration?.status === "cancelled",
+        // False if the seat was released before the payment arrived and the seminar is full.
+        seatConfirmed: seat === "confirmed",
         amount: payment.amount,
         currency: payment.currency,
         paymentId: razorpay_payment_id,

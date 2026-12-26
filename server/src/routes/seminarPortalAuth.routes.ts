@@ -2,8 +2,8 @@ import { Router, type Request, type Response } from "express";
 import crypto from "crypto";
 import jwt from "jsonwebtoken";
 import rateLimit, { ipKeyGenerator, type Options } from "express-rate-limit";
-import Registration from "../models/Registration.js";
-import Payment from "../models/Payment.js";
+import Registration, { SEATLESS_STATUSES } from "../models/Registration.js";
+import { accessRefusal, getSeminarAccess, mayJoin, seminarAccessOf } from "../services/access/seminar-access.service.js";
 import SeminarPortalOTP from "../models/SeminarPortalOTP.js";
 import { sendEmail } from "../services/notifications/email.service.js";
 import {
@@ -292,7 +292,7 @@ router.post("/select-registration", requireSeminarStudent, async (req, res) => {
     const registration = await Registration.findOne({
       _id: registrationId,
       email,
-      status: { $ne: "cancelled" },
+      status: { $nin: SEATLESS_STATUSES },
     })
       .select("_id studentId studentName seminarName seminarDate seminarTime seminarSlot")
       .lean();
@@ -305,15 +305,11 @@ router.post("/select-registration", requireSeminarStudent, async (req, res) => {
       });
     }
 
-    const paidPayment = await Payment.exists({
-      registrationId: registration._id,
-      status: "paid",
-    });
-
-    if (!paidPayment) {
+    const access = await getSeminarAccess(registration._id);
+    if (!mayJoin(access)) {
       return res.status(403).json({
         success: false,
-        message: "A confirmed payment is required for this registration.",
+        message: access === "refunded" ? accessRefusal(access) : "A confirmed payment is required for this registration.",
       });
     }
 
@@ -346,24 +342,15 @@ router.get("/registrations", requireSeminarStudent, async (_req, res) => {
 
     const registrations = await Registration.find({
       email,
-      status: { $ne: "cancelled" },
+      status: { $nin: SEATLESS_STATUSES },
     }).select(
       "_id studentId studentName seminarName seminarDate seminarTime seminarSlot status"
     ).lean();
 
-    const registrationIds = registrations.map((item) => item._id);
-
-    const paidPayments = await Payment.find({
-      registrationId: { $in: registrationIds },
-      status: "paid",
-    }).select("registrationId").lean();
-
-    const paidIds = new Set(
-      paidPayments.map((payment) => String(payment.registrationId))
-    );
+    const access = await seminarAccessOf(registrations.map((item) => item._id));
 
     const eligible = registrations
-      .filter((registration) => paidIds.has(String(registration._id)))
+      .filter((registration) => mayJoin(access.get(String(registration._id))!))
       .map((registration) => ({
         registrationId: String(registration._id),
         studentId: registration.studentId,
@@ -374,9 +361,25 @@ router.get("/registrations", requireSeminarStudent, async (_req, res) => {
         seminarSlot: registration.seminarSlot,
       }));
 
+    // Shown for information only; these give no access to a room.
+    const others = (await Registration.find({ email, _id: { $nin: eligible.map((item) => item.registrationId) } })
+      .select("studentName seminarName seminarSlot status")
+      .sort({ createdAt: -1 })
+      .lean()
+    ).map((registration) => ({
+      registrationId: String(registration._id),
+      studentName: registration.studentName,
+      seminarName: registration.seminarName,
+      seminarSlot: registration.seminarSlot,
+      status: registration.status === "cancelled" ? "cancelled"
+        : registration.status === "expired" ? "seat released"
+        : access.get(String(registration._id)) === "refunded" ? "refunded" : "payment pending",
+    }));
+
     return res.json({
       success: true,
       registrations: eligible,
+      others,
     });
   } catch (error) {
     console.error("Seminar portal registration lookup failed:", error);

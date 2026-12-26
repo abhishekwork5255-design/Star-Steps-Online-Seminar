@@ -24,7 +24,7 @@
 8. Add template catalog and variable mapping validation.
 9. Add seminar scheduling/reminder/completion workflows.
 10. Add archive controls. (Done: the registration list is protected and safe permanent deletion is implemented.)
-11. Add who/when audit for settings changes.
+11. Add who/when audit for settings changes. (Done: `AuditLog` and individual admin accounts.)
 12. Replace or supplement the setInterval worker with persisted job scheduling suitable for deployment restarts and multiple instances.
 
 ## Database changes
@@ -51,7 +51,7 @@ Existing models should remain compatible during migration. Existing `Notificatio
 - Payment reminder status and stop/restart
 - Template catalog
 - Protected student detail/archive/delete
-- Seminar CRUD
+- Seminar CRUD (done: `/admin/seminars` and public `/seminars`)
 
 ## UI modules
 

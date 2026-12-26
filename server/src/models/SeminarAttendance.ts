@@ -45,6 +45,12 @@ SeminarAttendanceSchema.index({
   joinedAt: 1,
 });
 
+// One record per visit, also if "joined" and "left" are processed together.
+SeminarAttendanceSchema.index(
+  { sessionId: 1, runId: 1, registrationId: 1, joinedAt: 1 },
+  { unique: true, name: "unique_attendance_visit" }
+);
+
 export default mongoose.model<ISeminarAttendance>(
   "SeminarAttendance",
   SeminarAttendanceSchema

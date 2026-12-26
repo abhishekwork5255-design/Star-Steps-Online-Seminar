@@ -1,16 +1,20 @@
 import PDFDocument from "pdfkit";
+import { randomUUID } from "crypto";
 import fs from "fs";
 import path from "path";
 import os from "os";
 
 interface ReceiptData {
   studentName: string;
+  seminarName: string;
   seminarSlot: string;
   amount: number;
   paymentId: string;
   registrationId: string;
   studentId: string;
   email: string;
+  paidAt: Date;
+  seatConfirmed?: boolean;
 }
 
 const RED = "#E31E24";
@@ -23,13 +27,17 @@ export const generatePaymentReceipt = (data: ReceiptData): Promise<string> => {
   return new Promise((resolve, reject) => {
     const filePath = path.join(
       os.tmpdir(),
-      `starsteps-receipt-${data.paymentId}.pdf`
+      // Unique, because two channels of one payment may be sent at the same
+      // time and each deletes its own file afterwards.
+      `starsteps-receipt-${data.paymentId}-${randomUUID()}.pdf`
     );
 
     const doc = new PDFDocument({
       size: "A4",
       margin: 0,
       bufferPages: true,
+      // Equal receipts are equal files, so Resend recognizes a repeated email.
+      info: { CreationDate: data.paidAt },
     });
 
     const stream = fs.createWriteStream(filePath);
@@ -87,7 +95,7 @@ export const generatePaymentReceipt = (data: ReceiptData): Promise<string> => {
     doc.font("Helvetica")
       .fontSize(10)
       .fillColor(GREEN)
-      .text("Registration confirmed", 340, badgeY + 15, {
+      .text(data.seatConfirmed === false ? "Seat not confirmed" : "Registration confirmed", 340, badgeY + 15, {
         width: 185,
         align: "right",
       });
@@ -133,7 +141,7 @@ export const generatePaymentReceipt = (data: ReceiptData): Promise<string> => {
       left,
       y,
       "RECEIPT DATE",
-      new Date().toLocaleString("en-IN")
+      data.paidAt.toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })
     );
 
     drawMeta(
@@ -202,7 +210,7 @@ export const generatePaymentReceipt = (data: ReceiptData): Promise<string> => {
 
     y += 22;
 
-    doc.roundedRect(left, y, contentWidth, 58, 10)
+    doc.roundedRect(left, y, contentWidth, 66, 10)
       .fill(LIGHT);
 
     doc.font("Helvetica")
@@ -213,8 +221,19 @@ export const generatePaymentReceipt = (data: ReceiptData): Promise<string> => {
     doc.font("Helvetica-Bold")
       .fontSize(11)
       .fillColor(DARK)
-      .text(data.seminarSlot, left + 16, y + 29, {
+      .text(data.seminarName, left + 16, y + 27, {
         width: contentWidth - 32,
+        height: 14,
+        ellipsis: true,
+      });
+
+    doc.font("Helvetica")
+      .fontSize(9)
+      .fillColor(GREY)
+      .text(data.seminarSlot, left + 16, y + 45, {
+        width: contentWidth - 32,
+        height: 12,
+        ellipsis: true,
       });
 
     y += 82;

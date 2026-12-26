@@ -4,8 +4,11 @@ import { once } from "node:events";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import bcrypt from "bcryptjs";
+import Admin from "../models/Admin.js";
+import AdminSession from "../models/AdminSession.js";
+import AuditLog from "../models/AuditLog.js";
 
-// No database connection: these requests are answered before one is needed.
+// No database connection: the few answers needed from it are given below.
 const ORIGIN = "http://localhost:5173";
 const PASSWORD = "rate-limit-test-password";
 Object.assign(process.env, {
@@ -19,6 +22,9 @@ let server: Server;
 let baseUrl = "";
 
 before(async () => {
+  mock.method(Admin, "exists", async () => null); // The shared password still works.
+  mock.method(AdminSession, "create", async () => []);
+  mock.method(AuditLog, "create", async () => ({}));
   const { app } = await import("../server.js");
   server = app.listen(0, "127.0.0.1");
   await once(server, "listening");

@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import dotenv from "dotenv";
+import { productionEnv } from "./config/productionEnv.fixture.js";
 import mongoose, { Types } from "mongoose";
 import Automation from "./models/Automation.js";
 import CommunicationLog from "./models/CommunicationLog.js";
@@ -55,7 +56,7 @@ const runUntil = async (text: string, signal: "SIGTERM" | "SIGINT") => {
         PATH: process.env.PATH,
         HOME: process.env.HOME,
         DOTENV_CONFIG_PATH: "/dev/null",
-        NODE_ENV: "production",
+        ...productionEnv,
         PORT: String(await freePort()),
         MONGODB_URI: testUri.toString(),
         ENABLE_PAYMENT_REMINDER_SCHEDULER: "true",
@@ -63,6 +64,8 @@ const runUntil = async (text: string, signal: "SIGTERM" | "SIGINT") => {
         META_WHATSAPP_ACCESS_TOKEN: "fake-token",
         META_WHATSAPP_PHONE_NUMBER_ID: "fake-number",
         META_WHATSAPP_API_VERSION: "v0",
+        META_WHATSAPP_APP_SECRET: "fake-app-secret",
+        META_WHATSAPP_WEBHOOK_VERIFY_TOKEN: "fake-verify-token",
       },
     }
   );
@@ -133,7 +136,7 @@ test("SIGTERM during a reminder records it, so it is not sent again", async () =
   assert.equal(payment?.reminderLeaseUntil, null);
   assert.ok(payment!.reminderNextAt!.getTime() > Date.now() + 60_000);
   assert.equal(await CommunicationLog.countDocuments({ paymentId: insertedId, status: "submitted" }), 1);
-  assert.equal(await Automation.countDocuments(), 0);
+  assert.equal((await Automation.findOne({ key: "payment_reminder" }))?.successCount, 1);
 
   // The payment lock was released as well.
   const registration = await Registration.collection.findOne({ _id: registrationId });

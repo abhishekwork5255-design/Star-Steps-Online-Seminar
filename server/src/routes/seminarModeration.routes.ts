@@ -3,7 +3,9 @@ import mongoose from "mongoose";
 import { TrackSource } from "livekit-server-sdk";
 
 import SeminarSession from "../models/SeminarSession.js";
-import { requireAdminSession } from "../middleware/adminAuth.middleware.js";
+import { currentAdmin, requireAdminSession, requirePermission } from "../middleware/adminAuth.middleware.js";
+import { requireAllowedAdminOrigin } from "../middleware/adminOrigin.middleware.js";
+import { recordAudit } from "../services/admin/audit.service.js";
 import { getRoomService } from "../services/livekit.service.js";
 
 const router = Router();
@@ -25,6 +27,8 @@ function validStudentIdentity(identity: string) {
 router.get(
   "/admin/sessions/:sessionId/participants",
   requireAdminSession,
+  requirePermission("live"),
+  requireAllowedAdminOrigin,
   async (req, res) => {
     try {
       const session = await getLiveSession(String(req.params.sessionId));
@@ -76,6 +80,8 @@ router.get(
 router.patch(
   "/admin/sessions/:sessionId/participants/:identity/permissions",
   requireAdminSession,
+  requirePermission("live"),
+  requireAllowedAdminOrigin,
   async (req, res) => {
     try {
       const session = await getLiveSession(String(req.params.sessionId));
@@ -158,6 +164,8 @@ router.patch(
 router.post(
   "/admin/sessions/:sessionId/participants/:identity/mute",
   requireAdminSession,
+  requirePermission("live"),
+  requireAllowedAdminOrigin,
   async (req, res) => {
     try {
       const session = await getLiveSession(String(req.params.sessionId));
@@ -221,6 +229,8 @@ router.post(
 router.delete(
   "/admin/sessions/:sessionId/participants/:identity",
   requireAdminSession,
+  requirePermission("live"),
+  requireAllowedAdminOrigin,
   async (req, res) => {
     try {
       const session = await getLiveSession(String(req.params.sessionId));
@@ -240,6 +250,10 @@ router.delete(
       }
 
       await getRoomService().removeParticipant(session.roomName, identity);
+      await recordAudit(currentAdmin(res), {
+        action: "live.participant_removed", targetType: "registration", targetId: identity.slice("student-".length),
+        metadata: { sessionId: String(session._id) },
+      });
 
       return res.json({
         success: true,

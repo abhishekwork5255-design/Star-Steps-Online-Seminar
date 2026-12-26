@@ -2,6 +2,21 @@ import crypto from "node:crypto";
 import RazorpayWebhookEvent from "../models/RazorpayWebhookEvent.js";
 
 const LEASE_DURATION_MS = 60_000;
+const FIRST_RETRY_MS = 5_000;
+const LONGEST_RETRY_MS = 60 * 60 * 1000;
+/** With the delays below, automatic attempts continue for about 10 hours. */
+export const MAX_WEBHOOK_ATTEMPTS = 20;
+
+/** An event that no automatic retry can complete. */
+export class WebhookReviewError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "WebhookReviewError";
+  }
+}
+
+export const webhookRetryDelayMs = (attempts: number) =>
+  Math.min(LONGEST_RETRY_MS, FIRST_RETRY_MS * 2 ** Math.max(0, attempts - 1));
 
 export type WebhookClaimResult =
   | {
@@ -20,6 +35,7 @@ export const createRazorpayWebhookEventService = (
     event: string;
     paymentId?: string;
     orderId?: string;
+    refundId?: string;
   }) => {
     try {
       await RazorpayWebhookEvent.updateOne(
@@ -30,6 +46,7 @@ export const createRazorpayWebhookEventService = (
             event: input.event,
             paymentId: input.paymentId || "",
             orderId: input.orderId || "",
+            refundId: input.refundId || "",
             status: "pending",
             attempts: 0,
             receivedAt: new Date(),
@@ -48,6 +65,27 @@ export const createRazorpayWebhookEventService = (
     }
 
     return RazorpayWebhookEvent.findOne({ eventId: input.eventId });
+  };
+
+  /** New events come first, so events that keep failing cannot hold them up. */
+  const listDue = async (limit: number): Promise<Array<{ eventId: string }>> => {
+    const now = new Date();
+
+    return RazorpayWebhookEvent.find({
+      $or: [
+        {
+          status: { $in: ["pending", "failed"] },
+          // Null also matches events stored before this field existed.
+          $or: [{ nextAttemptAt: null }, { nextAttemptAt: { $lte: now } }],
+        },
+        { status: "processing", leaseUntil: { $lte: now } },
+        { status: "processing", leaseUntil: null },
+      ],
+    })
+      .sort({ nextAttemptAt: 1, receivedAt: 1 })
+      .limit(limit)
+      .select({ eventId: 1 })
+      .lean();
   };
 
   const claim = async (eventId: string): Promise<WebhookClaimResult> => {
@@ -115,11 +153,25 @@ export const createRazorpayWebhookEventService = (
     claimToken: string,
     error: unknown,
   ) => {
+    const current = await RazorpayWebhookEvent.findOne({
+      eventId,
+      status: "processing",
+      claimToken,
+    }).select("attempts");
+    if (!current) return;
+
+    const needsReview =
+      error instanceof WebhookReviewError ||
+      current.attempts >= MAX_WEBHOOK_ATTEMPTS;
+
     await RazorpayWebhookEvent.updateOne(
       { eventId, status: "processing", claimToken },
       {
         $set: {
-          status: "failed",
+          status: needsReview ? "needs_review" : "failed",
+          nextAttemptAt: needsReview
+            ? null
+            : new Date(Date.now() + webhookRetryDelayMs(current.attempts)),
           leaseUntil: null,
           claimToken: "",
           lastError: (
@@ -130,7 +182,24 @@ export const createRazorpayWebhookEventService = (
     );
   };
 
-  return { receive, claim, complete, fail };
+  /** An administrator's request for a fresh set of automatic attempts. */
+  const retry = async (id: string): Promise<boolean> => {
+    const result = await RazorpayWebhookEvent.updateOne(
+      { _id: id, status: "needs_review" },
+      {
+        $set: {
+          status: "pending",
+          attempts: 0,
+          nextAttemptAt: null,
+          lastManualRetryAt: new Date(),
+        },
+        $inc: { manualRetryCount: 1 },
+      },
+    );
+    return result.modifiedCount > 0;
+  };
+
+  return { receive, listDue, claim, complete, fail, retry };
 };
 
 export default createRazorpayWebhookEventService;

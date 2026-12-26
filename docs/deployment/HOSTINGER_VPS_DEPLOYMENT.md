@@ -32,6 +32,8 @@ What this means for the server:
 - **`kill_timeout` must stay at 15 seconds or more**, so that PM2 lets a reminder or payment finish before stopping the process.
 - **The API works only behind a proxy on the same server.** Hosts that connect from outside the machine, such as Render, cannot reach it. Do not deploy this code to the old `onrender.com` service while it is in use.
 - **If PM2 keeps restarting the API**, look for `API failed to start` in `pm2 logs starsteps-api`.
+- **The API checks its settings before it starts.** In production it exits with the names, never the values, of missing or unsafe settings. A service with no settings at all only produces a warning; one with some settings missing is an error.
+- **Test and live Razorpay keys are kept apart.** `RAZORPAY_MODE` must match the key. Live keys are refused outside production.
 - The LiveKit fix was tested with locally signed requests, not with a live LiveKit project.
 
 ## 2. Architecture
@@ -57,10 +59,10 @@ Webhooks    ── Razorpay, Meta and LiveKit → https://api.starsteps.in
 | Registration and Student IDs | Created together in a transaction, protected by a per-student lock |
 | Payments | Razorpay orders, signature checks, stored webhooks and a recovery worker |
 | Receipts | PDF written to the system temporary folder, emailed, uploaded to R2 for WhatsApp, then deleted locally |
-| Background jobs | Reminder scheduler (every 30 s) and Razorpay webhook worker (every 5 s), both inside the API process |
-| Existing deployment files | Only `client/web/public/.htaccess`, an Apache file that Nginx ignores |
+| Background jobs | Reminder, receipt and message schedulers (off by default) and the Razorpay worker, all inside the API process. See section 8 |
+| Deployment files | [`deployment/`](../../deployment/README.md): Nginx, optional container, PM2 |
 
-Docker is not needed: there is one Node.js process and a folder of static files.
+Docker is not needed: there is one Node.js process and a folder of static files. A tested Nginx container is available as an alternative to Ubuntu's package. Use one or the other.
 
 LiveKit traffic does not pass through this server, and the API has no WebSocket endpoints, so Nginx needs no WebSocket configuration.
 
@@ -92,7 +94,7 @@ Important details:
 
 - **Old build files.** Four outdated files under `server/dist` are tracked in Git. In every new release folder, delete `server/dist` before building. Never deploy the committed copy.
 - **`--include=dev` is required.** TypeScript is a development dependency and is skipped when `NODE_ENV=production`.
-- **`VITE_API_URL` is fixed at build time.** If it is missing, the site falls back to an old `onrender.com` address and would send student data there. The deployment steps check for this.
+- **`VITE_API_URL` is fixed at build time.** The build stops if it is missing. The deployment steps also check the result.
 - **Keep the folder structure.** The receipt generator loads `client/web/public/receipt-logo.png` relative to `server/dist`. Without it, receipts are created without the logo.
 - **Start the server from the `server` folder.** It reads `.env` from the current directory.
 
@@ -211,31 +213,21 @@ nano /srv/starsteps/shared/api.env   # see HOSTINGER_ENVIRONMENT_VARIABLES.md
   current                   link to the active release
   shared/api.env            secrets, mode 600, owner deploy
   shared/ecosystem.config.cjs
+  setup/deployment/         exported Nginx and PM2 files
 ```
 
 The repository is currently public, so cloning needs no key. If it becomes private, add a read-only deploy key.
 
 Do not copy `.env` files from the development Mac. Create production values separately.
 
-### 6.6 PM2 configuration
+### 6.6 PM2 configuration and setup files
 
-Save as `/srv/starsteps/shared/ecosystem.config.cjs`:
+As `deploy`, export the setup files and copy the [PM2 configuration](../../deployment/pm2/ecosystem.config.cjs):
 
-```js
-module.exports = {
-  apps: [{
-    name: "starsteps-api",
-    cwd: "/srv/starsteps/current/server",
-    script: "dist/server.js",
-    exec_mode: "fork",
-    instances: 1,
-    kill_timeout: 15000,
-    exp_backoff_restart_delay: 1000,
-    max_memory_restart: "500M",
-    time: true,
-    env: { NODE_ENV: "production" },
-  }],
-};
+```bash
+mkdir -p /srv/starsteps/setup
+git -C /srv/starsteps/repo archive origin/main deployment | tar -x -C /srv/starsteps/setup
+cp /srv/starsteps/setup/deployment/pm2/ecosystem.config.cjs /srv/starsteps/shared/
 ```
 
 ### 6.7 HTTPS certificate
@@ -280,10 +272,11 @@ Try the new release on a private port, without background jobs:
 ```bash
 cd "$REL/server"
 PORT=5002 NODE_ENV=production ENABLE_PAYMENT_REMINDER_SCHEDULER=false \
+  ENABLE_RECEIPT_RETRY_SCHEDULER=false ENABLE_NOTIFICATION_RETRY_SCHEDULER=false \
   ENABLE_RAZORPAY_WEBHOOK_WORKER=false node dist/server.js &
 TRIAL=$!
 sleep 8
-curl -fsS http://127.0.0.1:5002/api/v1/health
+curl -fsS http://127.0.0.1:5002/api/v1/health/ready
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:5002/api/v1/registrations   # expect 401
 kill "$TRIAL"; wait "$TRIAL" || true
 ```
@@ -298,14 +291,14 @@ ln -sfn "$REL" /srv/starsteps/current
 pm2 startOrRestart /srv/starsteps/shared/ecosystem.config.cjs --update-env
 sleep 8
 readlink "/proc/$(pm2 pid starsteps-api)/cwd"   # must show the new release
-curl -fsS https://api.starsteps.in/api/v1/health
+curl -fsS https://api.starsteps.in/api/v1/health/ready
 pm2 logs starsteps-api --lines 40 --nostream
 pm2 save
 ```
 
 A restart causes a short interruption. Avoid deploying during a live seminar or busy payment period.
 
-The health endpoint only shows that the process is running. It does not check MongoDB. `GET /api/v1/payments/fee` reads the database and is a better second check. On an empty database it creates the default fee of 99 INR.
+`/health` only shows that the process is running. `/health/ready` also checks MongoDB and answers 503 if it cannot be reached.
 
 Keep at least the three latest releases. List older ones and check them before deleting any.
 
@@ -330,14 +323,58 @@ An automatic GitHub deployment pipeline is not included. It would need server ac
 | Job | Starts when | Protection against duplicates |
 |---|---|---|
 | Payment reminders | `ENABLE_PAYMENT_REMINDER_SCHEDULER=true` | Two-minute claim on each payment, plus the per-registration payment lock |
-| Razorpay webhook worker | Unless `ENABLE_RAZORPAY_WEBHOOK_WORKER=false` | Claim on each stored event; receipts have their own claims |
+| Receipt retries | `ENABLE_RECEIPT_RETRY_SCHEDULER=true` | Ten-minute claim on each payment, a claim on each channel, and the payment lock |
+| Message retries | `ENABLE_NOTIFICATION_RETRY_SCHEDULER=true` | One stored job per message, with a claim, and a repeat key at Resend |
+| Unpaid seats | `ENABLE_SEAT_EXPIRY_SCHEDULER=true` | One process holds a five-minute lease in the database (`SchedulerLease`), plus the seminar lock and the payment lock |
+| Razorpay worker | Unless `ENABLE_RAZORPAY_WEBHOOK_WORKER=false` | Claim on each stored event; receipts have their own claims. It also looks up unpaid orders whose webhook never arrived |
 
 - The database claims would protect against a second process, but sign-in limits are kept in memory per process, and one process is enough for this application.
 - Never run a development machine with the production database and jobs enabled. It would act as a second scheduler.
 - Work is stored in MongoDB, so due reminders and pending webhooks continue after a restart.
 - The webhook worker calls the API at `127.0.0.1:PORT`. `PORT` must be a number, not a socket path.
-- A normal restart waits for the current reminder to be saved. A reminder can still be repeated if the process is killed by force, or the server loses power, between WhatsApp accepting it and the result being saved.
-- Keep `ENABLE_PAYMENT_REMINDER_SCHEDULER=false` until WhatsApp is live. In dry-run mode every attempt counts as a failure, and reminders for that payment stop after five.
+- A normal restart waits for the current reminder to be saved. Each reminder is counted before it is sent. If the process is killed by force at that moment, a reminder may be missing but is not repeated. A receipt can still be sent twice in that case.
+- Keep `ENABLE_PAYMENT_REMINDER_SCHEDULER=false` until WhatsApp is live. In dry-run mode reminders wait and use up no attempts, unless reminder emails are switched on.
+- Keep `ENABLE_RECEIPT_RETRY_SCHEDULER=false` until receipts are verified. Undelivered receipts are listed in the admin Payments tab either way. When first switched on, it sends every overdue receipt, so review that list first.
+
+### Switching the schedulers on
+
+They start only when the value is exactly `true`, and all stay `false` in production until these steps are done. Change one at a time, then restart the PM2 process.
+
+| Before switching on | Reminders | Receipt retries |
+|---|---|---|
+| Provider works live | WhatsApp template and button link | Resend, WhatsApp template and R2 |
+| Checked in the admin dashboard | Automation limits and intervals; repeat interval is not 0 | "Undelivered receipts" list reviewed |
+| Live check on your own number and address | One reminder arrives once and its link opens | One failed receipt arrives once |
+
+For `ENABLE_NOTIFICATION_RETRY_SCHEDULER`: Resend works live, and "Messages not delivered" in the Notifications tab has been reviewed, because it sends every overdue message.
+
+For `ENABLE_SEAT_EXPIRY_SCHEDULER`: Razorpay payments and webhooks work, and "Unpaid seats" under **Access & Seats** has been reviewed. When first switched on, it releases every hold that ended earlier. It checks every 30 seconds (`SEAT_EXPIRY_POLL_SECONDS`), waits for the current check when the server stops, and tries again after errors, at most 30 minutes later. The rules are in [Unpaid seats](../INTEGRATIONS.md#unpaid-seats).
+
+### Limits and intervals
+
+| | Reminders | Receipts | Razorpay events |
+|---|---|---|---|
+| Maximum | 5 sent per registration, and separately 5 failures per order | 8 attempts by default, including the one at payment | 20 attempts |
+| After success | Next one 6 hours later | Finished | Finished |
+| After a failure | 5 minutes | 5 minutes, then doubling, about 10 hours in all | 5 seconds, doubling up to 1 hour, about 10 hours in all |
+| Changed in | Admin dashboard, Automations. 0 counts as 5 | Admin dashboard, Automations. Pausing holds retries only | Code only |
+| Ends early | Paid, cancelled, seminar started, or replaced order | Message rejected for good, payment refunded, or closed by an administrator | Payment refunded |
+| Then | Last link keeps working after 5 sent reminders | Listed if no receipt was delivered at all | "Payment events needing review" |
+
+Registration messages and payment-failure emails: 5 attempts by default, 5 minutes and then doubling, changed under Automations. A message without a clear answer from WhatsApp is never repeated automatically, because it may have arrived.
+
+Unpaid orders are checked at Razorpay 10 minutes after they were created, and then 1, 6, 24 and 72 hours after the previous check. This only reads. A captured payment is queued like a webhook.
+
+### Undelivered receipts
+
+A receipt problem never changes the payment: it stays paid, and nothing is charged or refunded.
+
+1. Open **Payments** in the admin dashboard. "Undelivered receipts" lists every paid payment without a delivered receipt.
+2. Find the reason under **Automations → Communication history**, and fix the provider problem first.
+3. Check the prefilled details and choose **Send receipt**. A channel that already succeeded is not sent again. If the registration was deleted, look up the payer in Razorpay first.
+4. Choose **Mark as handled** if no receipt is needed. This also ends automatic retries.
+
+A payment listed under "Duplicate payments" is only flagged. Decide on a refund in Razorpay yourself, then record the outcome.
 
 ## 9. Database
 
@@ -349,32 +386,45 @@ An automatic GitHub deployment pipeline is not included. It would need server ac
 
 ### Verify indexes
 
-Mongoose creates missing indexes at startup, but a failure may go unnoticed. This check only reads. Run it from `/srv/starsteps/current/server`:
+Mongoose creates missing indexes at startup. The API logs `Index build failed for ...` if one cannot be built. **Run this check before the first real seminar and after every release that changes models.** It only reads. Run it from `/srv/starsteps/current/server`:
 
 ```bash
-node - <<'JS'
-require("dotenv/config");
-const fs = require("fs"), path = require("path"), mongoose = require("mongoose");
-(async () => {
-  mongoose.set("autoIndex", false);
-  mongoose.set("autoCreate", false);
-  await mongoose.connect(process.env.MONGODB_URI);
-  console.log("database:", mongoose.connection.name);
-  const dir = path.resolve("dist/models");
-  for (const f of fs.readdirSync(dir)) if (f.endsWith(".js")) require(path.join(dir, f));
-  for (const m of Object.values(mongoose.models)) {
-    try {
-      const d = await m.diffIndexes();
-      if (d.toCreate.length || d.toDrop.length) console.log(m.modelName, JSON.stringify(d));
-    } catch (e) { console.log(m.modelName, e.codeName || e.message); }
-  }
-  console.log("checked", Object.keys(mongoose.models).length, "models");
-  await mongoose.disconnect();
-})();
-JS
+npm run db:check-indexes
 ```
 
-Expected: the right database name, `checked 23 models`, and no other lines. Do not drop reported indexes without reviewing them.
+Expected: the right database name and `Checked 30 models: all indexes exist.` Do not drop other indexes it reports without reviewing them.
+
+If indexes are missing, find the cause in the API log. A unique index cannot be built while duplicates exist. Resolve them by hand, then create the missing indexes with `npm run db:check-indexes -- --create`. No index is ever dropped. The list of unique indexes is in [Database relationships](../PROJECT_AUDIT/DATABASE_RELATIONSHIPS.md).
+
+### Individual accounts, seat holds and refunds
+
+This release adds the collections `Admin`, `AdminSession`, `AuditLog`, `AccessGrant` and `SchedulerLease`, new optional fields, and their indexes. The API creates them at startup, and starting again changes nothing. No existing record is rewritten or deleted, and no migration script is needed.
+
+Manual steps, once:
+
+1. Take a backup.
+2. Deploy, then run `npm run db:check-indexes`.
+3. Run `npm run admin:setup`. All administrators have to sign in again.
+4. Add the refund events to the Razorpay webhook. For refunds made earlier, use **Check refund** in the student list.
+5. Older registrations have no hold. Review the unpaid ones yourself.
+
+### Registrations from before managed seminars
+
+No migration runs automatically, and none is needed for the API to start. Older registrations have no `seminar` reference. They keep the details the student typed, stay payable, and join only a room created for exactly those details. The API never guesses which managed seminar they belong to.
+
+A new production database has none. If older records are kept, list them before opening registration (read-only, no personal details):
+
+```bash
+npm run db:legacy-report
+```
+
+To move a group to a managed seminar, first agree on it with the students and take a backup. Use the seminar ID and the exact values from the report. Without `--apply` the command only shows what would happen:
+
+```bash
+npm run db:link-legacy -- --seminar SEMINAR_ID --name "..." --date "..." --time "..." --slot "..."
+```
+
+It checks seats and duplicates, runs in one transaction, and deletes nothing. Payments keep every value and gain only the seminar reference. A group that already has a live session is refused.
 
 ### Backups
 
@@ -409,7 +459,8 @@ The scripts in `server/scripts` include test-data cleanup and use `MONGODB_URI`.
 ## 10. Cloudflare R2
 
 - Use a private bucket and an API token limited to that bucket with **Object Read & Write**. The code only uploads and reads objects.
-- Receipts are stored as `payment-receipts/<Razorpay payment ID>.pdf`. WhatsApp gets a link that expires after one hour.
+- Receipts are stored as `payment-receipts/<Razorpay payment ID>-<code>.pdf`. The code cannot be guessed. The files are private, and WhatsApp gets a signed link that expires after one hour.
+- Changing `R2_SECRET_ACCESS_KEY` changes the code for receipts sent later. Older files stay.
 - Receipts are also emailed, but the application cannot recreate a lost file on request. Copy the bucket to separate storage periodically.
 - Deleting a registration does not delete its receipts. Decide on a retention period.
 
@@ -429,7 +480,7 @@ No live service has been tested. Complete each column in order.
 
 | Service | URL | Notes |
 |---|---|---|
-| Razorpay | `https://api.starsteps.in/api/v1/payments/webhook` | Events: `payment.captured`, `payment.failed`, `payment.authorized`, `order.paid`. Test and live mode have separate webhooks |
+| Razorpay | `https://api.starsteps.in/api/v1/payments/webhook` | Events: `payment.captured`, `payment.failed`, `payment.authorized`, `order.paid`, `refund.created`, `refund.processed`, `refund.failed`. Test and live mode have separate webhooks |
 | Meta | `https://api.starsteps.in/api/v1/notifications/whatsapp/webhook` | Subscribe to `messages`, which includes delivery status |
 | LiveKit | `https://api.starsteps.in/api/v1/seminar-portal/live/webhook` | Signed with the LiveKit API key and secret |
 
@@ -452,28 +503,28 @@ No live service has been tested. Complete each column in order.
 | Razorpay and Meta webhooks | Signatures checked against the raw request, using constant-time comparison |
 | CORS | No wildcard. An unknown origin received no CORS permission in a local test |
 | Session secrets | Development values are at least 32 characters and all different. Generate new ones for production |
-| Admin password | bcrypt hash; sign-in limited to 5 attempts per 15 minutes for each visitor address |
+| Admin accounts | bcrypt; sign-in limited to 5 failures per 15 minutes for each visitor address; every admin route checks a permission |
+| Admin sessions | Automated tests: a copied cookie is refused after logout, deactivation and password change or reset |
 | Frontend | The only environment variable used is `VITE_API_URL` |
 
 ### Seminar admin actions
 
 - All eight session and moderation endpoints require an admin session.
 - Moderation accepts only student participants in a live session, and validates its input.
-- These endpoints do not have the additional origin check used by bulk deletion. `SameSite=Lax` stops requests from unrelated websites, so the remaining exposure is another site under `starsteps.in`.
-- Recommendation: add `requireAllowedAdminOrigin` to the seminar changes, and do not host untrusted content on any subdomain.
+- Seminar management, session and moderation changes also check the request origin.
+- Do not host untrusted content on any subdomain of `starsteps.in`.
 
 ### Unresolved risks
 
 | Priority | Risk | Suggested action |
 |---|---|---|
-| Medium | Registration and payment order creation have no application rate limit | Use the Nginx limits provided; add application limits later |
-| Medium | One shared admin password, with no individual accounts or identity in audit records | Limit who has it; add individual accounts later |
-| Medium | Logout clears the browser cookie but does not cancel a copied session | Change `ADMIN_SESSION_SECRET` to end all admin sessions |
-| Medium | Logged database and provider errors can include an email address or phone number | Restrict log access, keep logs 14 days, reduce logged detail later |
+| Medium | The shared password works until the first Super Admin is created | Run `npm run admin:setup` directly after the deployment |
+| Medium | Admin sign-in has no second factor | Use long, unique passwords; protect the email accounts |
+| Low | A copied admin cookie works until sign-out, 2 idle hours or 8 hours | End sessions under **My Account**, or change `ADMIN_SESSION_SECRET` |
+| Low | After a refund, a room token issued before can connect for up to 10 minutes; the student is removed again by the LiveKit webhook | Keep that webhook working |
+| Low | Logs hide email addresses, phone numbers, tokens and secrets by pattern. Names or unusual formats can still appear | Restrict log access, keep logs 14 days |
 | Low | Several visitors together can use up the 10 login codes per email in 15 minutes, which delays that student's next code | Wait, or help the student directly |
-| Low | Seminar changes lack the additional origin check | See above |
-| Low | One moderate `npm audit` advisory in `axios`, a dependency of the backend | Update and retest |
-| Low | Health check does not cover MongoDB | Also monitor `/api/v1/payments/fee` |
+| Medium | Registration needs no login, so seats can be held without paying, for 15 minutes with the seat scheduler and without a limit while it is off | Switch the scheduler on after verification; check "Access & Seats" |
 
 ## 13. Logs and monitoring
 
@@ -483,4 +534,4 @@ No live service has been tested. Complete each column in order.
 | Nginx | `/var/log/nginx/`, rotated by Ubuntu |
 | Certificates | `/var/log/letsencrypt/` |
 
-Monitor `https://starsteps.in` and `https://api.starsteps.in/api/v1/health` from an external uptime service. Check disk space, failed webhooks in the Razorpay dashboard and undelivered receipts in the admin dashboard regularly.
+Monitor `https://starsteps.in` and `https://api.starsteps.in/api/v1/health/ready` from an external uptime service. Check disk space, failed webhooks in the Razorpay dashboard, and undelivered receipts and messages in the admin dashboard regularly. See also [Troubleshooting](../TROUBLESHOOTING.md).

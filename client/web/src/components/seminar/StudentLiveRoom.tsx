@@ -1,4 +1,3 @@
-
 import { useEffect, useRef, useState } from "react";
 import {
   ConnectionState,
@@ -121,8 +120,7 @@ export default function StudentLiveRoom({
     let joinInProgress = false;
     const roomDisposers = new Map<Room, () => Promise<void>>();
 
-    const isCurrentRoom = (room: Room) =>
-      active && roomRef.current === room;
+    const isCurrentRoom = (room: Room) => active && roomRef.current === room;
 
     const disposeRoom = async (room: Room) => {
       const dispose = roomDisposers.get(room);
@@ -144,7 +142,9 @@ export default function StudentLiveRoom({
       setConnected(false);
       setReconnecting(false);
       setRejoinAvailable(false);
-      setStatus(manualRejoin ? "Rejoining seminar..." : "Connecting to seminar...");
+      setStatus(
+        manualRejoin ? "Rejoining seminar..." : "Connecting to seminar...",
+      );
       setPermissions(NO_PERMISSIONS);
       setCameraOn(false);
       setMicrophoneOn(false);
@@ -201,7 +201,11 @@ export default function StudentLiveRoom({
         roomRef.current = room;
 
         const attachTrack = (track: RemoteTrack) => {
-          if (!isCurrentRoom(room) || !mediaRef.current || attachedTracks.has(track)) {
+          if (
+            !isCurrentRoom(room) ||
+            !mediaRef.current ||
+            attachedTracks.has(track)
+          ) {
             return;
           }
 
@@ -239,7 +243,8 @@ export default function StudentLiveRoom({
           const stopPublishedTrack = async (
             source: Track.Source.Camera | Track.Source.Microphone,
           ) => {
-            const publication = room.localParticipant.getTrackPublication(source);
+            const publication =
+              room.localParticipant.getTrackPublication(source);
             if (publication?.track) {
               await room.localParticipant.unpublishTrack(publication.track);
             }
@@ -270,7 +275,9 @@ export default function StudentLiveRoom({
 
             if (!next.screen) {
               setScreenOn(false);
-              revokeTasks.push(room.localParticipant.setScreenShareEnabled(false));
+              revokeTasks.push(
+                room.localParticipant.setScreenShareEnabled(false),
+              );
             }
 
             await Promise.all(revokeTasks);
@@ -288,7 +295,9 @@ export default function StudentLiveRoom({
         const onTrackSubscribed = (track: RemoteTrack) => attachTrack(track);
         const onTrackUnsubscribed = (track: RemoteTrack) => detachTrack(track);
         const onPermissionsChanged = () => {
-          console.log("[STAR STEPS] Participant permissions changed event received.");
+          console.log(
+            "[STAR STEPS] Participant permissions changed event received.",
+          );
           void syncPermissions();
         };
         const onReconnecting = () => {
@@ -316,8 +325,10 @@ export default function StudentLiveRoom({
         const onConnectionStateChanged = (state: ConnectionState) => {
           if (!isCurrentRoom(room)) return;
 
-          if (state === ConnectionState.Reconnecting ||
-              state === ConnectionState.SignalReconnecting) {
+          if (
+            state === ConnectionState.Reconnecting ||
+            state === ConnectionState.SignalReconnecting
+          ) {
             setConnected(false);
             setReconnecting(true);
             setRejoinAvailable(false);
@@ -365,10 +376,7 @@ export default function StudentLiveRoom({
         room.on(RoomEvent.Reconnecting, onReconnecting);
         room.on(RoomEvent.Reconnected, onReconnected);
         room.on(RoomEvent.ConnectionStateChanged, onConnectionStateChanged);
-        room.on(
-          RoomEvent.ParticipantPermissionsChanged,
-          onPermissionsChanged,
-        );
+        room.on(RoomEvent.ParticipantPermissionsChanged, onPermissionsChanged);
 
         roomDisposers.set(room, async () => {
           room.off(RoomEvent.TrackSubscribed, onTrackSubscribed);
@@ -416,7 +424,9 @@ export default function StudentLiveRoom({
             err instanceof Error ? err.message : "Unable to join seminar.",
           );
           setStatus(
-            manualRejoin ? "Unable to rejoin the seminar." : "Connection failed.",
+            manualRejoin
+              ? "Unable to rejoin the seminar."
+              : "Connection failed.",
           );
           setRejoinAvailable(true);
         }
@@ -547,7 +557,8 @@ export default function StudentLiveRoom({
           <h1>{session.seminarName}</h1>
 
           <p>
-            {session.seminarDate} · {session.seminarTime} · {session.seminarSlot}
+            {session.seminarDate} · {session.seminarTime} ·{" "}
+            {session.seminarSlot}
           </p>
 
           <p>Welcome, {registration.studentName}</p>
@@ -603,9 +614,7 @@ export default function StudentLiveRoom({
 
         <div className="student-room-permissions">
           <strong>Host media permissions</strong>
-          <span>
-            Camera: {permissions.camera ? "Allowed" : "Not allowed"}
-          </span>
+          <span>Camera: {permissions.camera ? "Allowed" : "Not allowed"}</span>
           <span>
             Microphone: {permissions.microphone ? "Allowed" : "Not allowed"}
           </span>

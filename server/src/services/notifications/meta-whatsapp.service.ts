@@ -1,3 +1,11 @@
+import { PermanentDeliveryError, UncertainDeliveryError } from "./delivery-error.js";
+
+/** Meta codes for a rejected message: bad parameter or unusable template. */
+const PERMANENT_META_CODES = new Set([100, 131008, 131009, 132000, 132001, 132012]);
+
+/** A request without an answer would block the scheduler and shutdown. */
+const REQUEST_TIMEOUT_MS = 10 * 1000;
+
 export const isWhatsAppDryRun = () =>
   process.env.WHATSAPP_DRY_RUN !== "false";
 
@@ -6,6 +14,17 @@ export const normalizeWhatsAppDestination = (destination: string) => {
   if (/^0\d{9,14}$/.test(formatted)) formatted = `91${formatted.slice(1)}`;
   if (/^\d{10}$/.test(formatted)) formatted = `91${formatted}`;
   return formatted;
+};
+
+const postToMeta = async (url: string, init: RequestInit) => {
+  try {
+    return await fetch(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+  } catch (error) {
+    if (error instanceof Error && error.name === "TimeoutError") {
+      throw new UncertainDeliveryError("Meta did not answer in time. The message may have been delivered.");
+    }
+    throw error;
+  }
 };
 
 interface MetaDocumentHeader {
@@ -50,7 +69,7 @@ export const sendMetaWhatsAppTemplate = async ({
   const formattedPhone = normalizeWhatsAppDestination(destination);
 
   if (!/^\d{8,15}$/.test(formattedPhone)) {
-    throw new Error("Invalid destination phone number");
+    throw new PermanentDeliveryError("Invalid destination phone number");
   }
 
   if (!/^[a-z0-9_]+$/.test(templateName)) {
@@ -98,7 +117,7 @@ export const sendMetaWhatsAppTemplate = async ({
     });
   }
 
-  const response = await fetch(
+  const response = await postToMeta(
     `https://graph.facebook.com/${apiVersion}/${phoneNumberId}/messages`,
     {
       method: "POST",
@@ -138,7 +157,10 @@ export const sendMetaWhatsAppTemplate = async ({
       : undefined;
     const code = parsed?.error?.code;
     const description = parsed?.error?.message || responseText;
-    throw new Error(`Meta WhatsApp API failed (${response.status}${code ? `, code ${code}` : ""}): ${description}`);
+    const message = `Meta WhatsApp API failed (${response.status}${code ? `, code ${code}` : ""}): ${description}`;
+    throw code && PERMANENT_META_CODES.has(code)
+      ? new PermanentDeliveryError(message)
+      : new Error(message);
   }
 
   const parsedResponse = result as {
@@ -185,7 +207,7 @@ export const sendMetaWhatsApp = async ({
     throw new Error("Invalid destination phone number");
   }
 
-  const response = await fetch(
+  const response = await postToMeta(
     `https://graph.facebook.com/${apiVersion}/${phoneNumberId}/messages`,
     {
       method: "POST",

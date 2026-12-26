@@ -10,7 +10,7 @@ export interface ActivePaymentOrder {
 
 export interface PaymentOrderIdempotencyStore {
   findActivePending(registrationId: unknown): Promise<ActivePaymentOrder | null>;
-  supersedePending(registrationId: unknown): Promise<void>;
+  supersedePending(registrationId: unknown, exceptPaymentId?: unknown): Promise<void>;
 }
 
 export const createPaymentOrderIdempotencyService = (
@@ -30,8 +30,12 @@ export const createPaymentOrderIdempotencyService = (
     return payment;
   };
 
-  const supersedePreviousOrders = async (registrationId: unknown) => {
-    await store.supersedePending(registrationId);
+  /** Retires pending orders, except the given payment if one is named. */
+  const supersedePreviousOrders = async (
+    registrationId: unknown,
+    exceptPaymentId?: unknown
+  ) => {
+    await store.supersedePending(registrationId, exceptPaymentId);
   };
 
   return { findReusableOrder, supersedePreviousOrders };

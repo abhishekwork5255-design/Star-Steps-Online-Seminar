@@ -6,16 +6,19 @@ import {
   createReceiptDeliveryService,
   type ReceiptChannel,
 } from "../receiptDelivery.service.js";
+import { PermanentDeliveryError } from "./delivery-error.js";
 import { sendEmail } from "./email.service.js";
-import { sendMetaWhatsAppTemplate } from "./meta-whatsapp.service.js";
+import { isWhatsAppDryRun, sendMetaWhatsAppTemplate } from "./meta-whatsapp.service.js";
 import { uploadReceiptToR2 } from "./r2.service.js";
 import { generatePaymentReceipt } from "./receipt.service.js";
+import { escapeHtml } from "./template.service.js";
 
+// updatedAt is displayed as the paid date, so a later delivery must not move it.
 const receiptDelivery = createReceiptDeliveryService({
   findOneAndUpdate: async (filter, update, options) =>
-    await Payment.findOneAndUpdate(filter, update, options),
+    await Payment.findOneAndUpdate(filter, update, { ...options, timestamps: false }),
   updateOne: async (filter, update) =>
-    await Payment.updateOne(filter, update),
+    await Payment.updateOne(filter, update, { timestamps: false }),
 });
 
 const claimReceiptChannel = receiptDelivery.claim;
@@ -39,9 +42,19 @@ interface ReceiptDeliveryInput {
   };
   /** `redact` keeps personal data of deleted registrations out of the logs. */
   log: { registrationId: Types.ObjectId } | { redact: true };
+  /** False if the payment arrived after the seat was given to someone else. */
+  seatConfirmed?: boolean;
+  /** Number shown in the communication history. */
+  attempt?: number;
 }
 
 type ChannelOutcome = "not_requested" | "sent" | "failed" | "busy";
+
+export interface ReceiptDeliveryResult {
+  outcome: Record<ReceiptChannel, ChannelOutcome>;
+  /** Something failed, and no failed channel can succeed by trying again. */
+  permanentFailure: boolean;
+}
 
 const initialOutcome = async (
   paymentId: Types.ObjectId,
@@ -55,14 +68,6 @@ const initialOutcome = async (
   return (await Payment.exists({ _id: paymentId, [sentField]: true })) ? "sent" : "busy";
 };
 
-const escapeHtml = (value: unknown) =>
-  String(value ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-
 /**
  * Sends the receipt over each channel not delivered yet. Claim tokens and
  * leases on the Payment prevent duplicates; a failed channel can be retried.
@@ -74,7 +79,9 @@ export const deliverPaymentReceipt = async ({
   method,
   recipient,
   log,
-}: ReceiptDeliveryInput) => {
+  attempt = 1,
+  seatConfirmed = true,
+}: ReceiptDeliveryInput): Promise<ReceiptDeliveryResult> => {
   const redact = "redact" in log;
   const logOwner = redact
     ? { manual: true, actor: "admin" }
@@ -88,6 +95,8 @@ export const deliverPaymentReceipt = async ({
     whatsapp: "failed",
   };
 
+  const rejected = new Set<ReceiptChannel>();
+
   let emailClaim: string | null = null;
   let whatsappClaim: string | null = null;
   let receiptPath: string | undefined;
@@ -96,22 +105,27 @@ export const deliverPaymentReceipt = async ({
     emailClaim = recipient.email
       ? await claimReceiptChannel(payment._id, "email")
       : null;
-    whatsappClaim = recipient.phone
+    // In dry-run mode nothing is uploaded or sent, and it is not a failure.
+    const whatsappAddress = isWhatsAppDryRun() ? "" : recipient.phone;
+    whatsappClaim = whatsappAddress
       ? await claimReceiptChannel(payment._id, "whatsapp")
       : null;
 
     outcome.email = await initialOutcome(payment._id, "email", recipient.email, emailClaim);
-    outcome.whatsapp = await initialOutcome(payment._id, "whatsapp", recipient.phone, whatsappClaim);
+    outcome.whatsapp = await initialOutcome(payment._id, "whatsapp", whatsappAddress, whatsappClaim);
 
     if (emailClaim || whatsappClaim) {
       receiptPath = await generatePaymentReceipt({
         studentName: recipient.studentName,
+        seminarName: recipient.seminarName,
         seminarSlot: recipient.seminarSlot,
         amount: payment.amount,
         paymentId: razorpayPaymentId,
         registrationId: String(payment.registrationId),
         studentId: recipient.studentId || "",
         email: recipient.email || "-",
+        paidAt: new Date(paidAt * 1000),
+        seatConfirmed,
       });
 
       const receiptHtml = `
@@ -122,13 +136,15 @@ export const deliverPaymentReceipt = async ({
           <table style="border-collapse:collapse;width:100%">
             <tr><td style="padding:10px;border:1px solid #ddd"><b>Student</b></td><td style="padding:10px;border:1px solid #ddd">${escapeHtml(recipient.studentName)}</td></tr>
             <tr><td style="padding:10px;border:1px solid #ddd"><b>Student ID</b></td><td style="padding:10px;border:1px solid #ddd">${escapeHtml(recipient.studentId || "Not assigned")}</td></tr>
-            <tr><td style="padding:10px;border:1px solid #ddd"><b>Seminar</b></td><td style="padding:10px;border:1px solid #ddd">${escapeHtml(recipient.seminarSlot)}</td></tr>
+            <tr><td style="padding:10px;border:1px solid #ddd"><b>Seminar</b></td><td style="padding:10px;border:1px solid #ddd">${escapeHtml(recipient.seminarName)}${recipient.seminarSlot ? `<br>${escapeHtml(recipient.seminarSlot)}` : ""}</td></tr>
             <tr><td style="padding:10px;border:1px solid #ddd"><b>Amount</b></td><td style="padding:10px;border:1px solid #ddd">₹${escapeHtml(payment.amount)}</td></tr>
             <tr><td style="padding:10px;border:1px solid #ddd"><b>Payment ID</b></td><td style="padding:10px;border:1px solid #ddd">${escapeHtml(razorpayPaymentId)}</td></tr>
             <tr><td style="padding:10px;border:1px solid #ddd"><b>Status</b></td><td style="padding:10px;border:1px solid #ddd">Paid</td></tr>
           </table>
           <p>Your PDF receipt is attached to this email.</p>
-          <p>Thank you for registering with Star Steps!</p>
+          ${seatConfirmed
+            ? "<p>Thank you for registering with Star Steps!</p>"
+            : "<p><b>Your seat is not confirmed.</b> Your payment arrived after your seat was released. Star Steps will contact you about it. Please do not pay again.</p>"}
         </div>
       `;
 
@@ -138,6 +154,7 @@ export const deliverPaymentReceipt = async ({
             to: recipient.email,
             subject: "Star Steps Seminar - Payment Receipt",
             html: receiptHtml,
+            idempotencyKey: `receipt:${payment._id}`,
             attachments: [{
               filename: `StarSteps-Receipt-${razorpayPaymentId}.pdf`,
               path: receiptPath,
@@ -156,12 +173,13 @@ export const deliverPaymentReceipt = async ({
             channel: "email",
             templateName: "Star Steps Seminar - Payment Receipt",
             status: "sent",
-            attempt: 1,
+            attempt,
           }).catch((createError) =>
             console.error("Payment receipt email log failed:", createError)
           );
         } catch (emailError) {
           console.error("Payment receipt email failed:", emailError);
+          if (emailError instanceof PermanentDeliveryError) rejected.add("email");
           await releaseReceiptChannel(payment._id, "email", emailClaim)
             .catch((releaseError) =>
               console.error("Email receipt claim release failed:", releaseError)
@@ -176,7 +194,7 @@ export const deliverPaymentReceipt = async ({
             channel: "email",
             templateName: "Star Steps Seminar - Payment Receipt",
             status: "failed",
-            attempt: 1,
+            attempt,
             error: logError(emailError, "Email send failed"),
           }).catch(() => undefined);
         }
@@ -228,13 +246,14 @@ export const deliverPaymentReceipt = async ({
             templateName: "starsteps_payment_success",
             status: "submitted",
             providerMessageId: whatsappResult.providerMessageId,
-            attempt: 1,
+            attempt,
             message: "Payment receipt accepted by Meta",
           }).catch((createError) =>
             console.error("Payment receipt WhatsApp log failed:", createError)
           );
         } catch (whatsappError) {
           console.error("Payment receipt WhatsApp failed:", whatsappError);
+          if (whatsappError instanceof PermanentDeliveryError) rejected.add("whatsapp");
           await releaseReceiptChannel(payment._id, "whatsapp", whatsappClaim)
             .catch((releaseError) =>
               console.error("WhatsApp receipt claim release failed:", releaseError)
@@ -249,7 +268,7 @@ export const deliverPaymentReceipt = async ({
             channel: "whatsapp",
             templateName: "starsteps_payment_success",
             status: "failed",
-            attempt: 1,
+            attempt,
             error: logError(whatsappError, "WhatsApp send failed"),
           }).catch(() => undefined);
         }
@@ -276,5 +295,11 @@ export const deliverPaymentReceipt = async ({
     }
   }
 
-  return outcome;
+  const failed = (Object.keys(outcome) as ReceiptChannel[]).filter(
+    (channel) => outcome[channel] === "failed"
+  );
+  return {
+    outcome,
+    permanentFailure: failed.length > 0 && failed.every((channel) => rejected.has(channel)),
+  };
 };

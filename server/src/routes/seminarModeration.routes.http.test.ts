@@ -8,7 +8,7 @@ import mongoose from "mongoose";
 import jwt from "jsonwebtoken";
 
 import SeminarSession from "../models/SeminarSession.js";
-import { ADMIN_COOKIE } from "../middleware/adminAuth.middleware.js";
+import { createAdminCookie, removeTestAdmins } from "../test-utils/adminCookie.js";
 import { SEMINAR_STUDENT_COOKIE } from "../middleware/seminarPortalAuth.middleware.js";
 
 dotenv.config();
@@ -40,11 +40,9 @@ function makeCookie(name: string, token: string) {
   return `${name}=${token}`;
 }
 
+let adminSessionCookie = "";
 function adminCookie() {
-  return makeCookie(
-    ADMIN_COOKIE,
-    jwt.sign({ role: "admin" }, adminSecret, { expiresIn: "5m" }),
-  );
+  return adminSessionCookie;
 }
 
 function studentCookie() {
@@ -83,7 +81,10 @@ async function call(
   } = {},
 ) {
   const headers: Record<string, string> = {};
-  if (options.cookie) headers.cookie = options.cookie;
+  if (options.cookie) {
+    headers.cookie = options.cookie;
+    headers.origin = "http://localhost:5173";
+  }
   if (options.body) headers["content-type"] = "application/json";
 
   return fetch(`${baseUrl}${path}`, {
@@ -99,6 +100,7 @@ before(async () => {
 
   console.log(`Moderation HTTP tests using isolated database: ${databaseName}`);
 
+  adminSessionCookie = await createAdminCookie();
   const { app } = await import("../server.js");
   server = app.listen(0);
   await once(server, "listening");
@@ -108,6 +110,7 @@ before(async () => {
 });
 
 after(async () => {
+  await removeTestAdmins();
   if (sessionIds.length) {
     await SeminarSession.deleteMany({ _id: { $in: sessionIds } });
   }

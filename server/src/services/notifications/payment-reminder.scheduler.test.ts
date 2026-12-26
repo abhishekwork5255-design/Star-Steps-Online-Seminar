@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, mock, test } from "node:test";
 import { Types } from "mongoose";
 import Automation from "../../models/Automation.js";
+import NotificationSettings from "../../models/NotificationSettings.js";
 import Payment from "../../models/Payment.js";
 import Registration from "../../models/Registration.js";
 import { paymentOrderLock } from "../paymentOrderLock.instance.js";
@@ -10,6 +11,7 @@ import {
   stopPaymentReminderScheduler,
 } from "./payment-reminder.service.js";
 
+process.env.WHATSAPP_DRY_RUN = "false"; // In dry-run mode reminders wait.
 const POLL_MS = 30_000;
 
 /** Lets already resolved promises run; setImmediate is not mocked. */
@@ -32,6 +34,7 @@ beforeEach(() => {
   claim = async () => null;
   claims = mock.fn(() => claim());
   mock.method(Automation, "findOne", async () => null);
+  mock.method(NotificationSettings, "findOne", () => ({ lean: async () => null }));
   mock.method(Payment, "findOneAndUpdate", claims as never);
 });
 

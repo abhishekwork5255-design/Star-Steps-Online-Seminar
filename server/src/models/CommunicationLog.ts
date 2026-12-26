@@ -4,6 +4,7 @@ export interface ICommunicationLog extends Document {
   automationKey?: string;
   registrationId?: mongoose.Types.ObjectId;
   paymentId?: mongoose.Types.ObjectId;
+  jobId?: mongoose.Types.ObjectId;
   studentName: string;
   recipient: string;
   channel: "email" | "whatsapp";
@@ -22,6 +23,8 @@ const CommunicationLogSchema = new Schema<ICommunicationLog>(
     automationKey: { type: String, default: "", index: true },
     registrationId: { type: Schema.Types.ObjectId, ref: "Registration", index: true },
     paymentId: { type: Schema.Types.ObjectId, ref: "Payment", index: true },
+    // The stored message, so that a later delivery failure can reopen it.
+    jobId: { type: Schema.Types.ObjectId, ref: "NotificationJob" },
     studentName: { type: String, required: true },
     recipient: { type: String, required: true },
     channel: { type: String, enum: ["email", "whatsapp"], required: true },

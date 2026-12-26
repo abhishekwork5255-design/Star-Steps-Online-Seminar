@@ -1,8 +1,12 @@
 import crypto from "node:crypto";
-import Razorpay from "razorpay";
 import Payment from "../models/Payment.js";
-import RazorpayWebhookEvent from "../models/RazorpayWebhookEvent.js";
-import createRazorpayWebhookEventService from "./razorpayWebhookEvent.service.js";
+import { queuePaymentFailedEmail } from "./notifications/notification-job.service.js";
+import { reconcileNextOrder } from "./paymentReconciliation.service.js";
+import { syncRefunds } from "./access/refund.service.js";
+import { getRazorpay } from "./razorpayClient.js";
+import createRazorpayWebhookEventService, {
+  WebhookReviewError,
+} from "./razorpayWebhookEvent.service.js";
 
 const BATCH_SIZE = 20;
 const POLL_INTERVAL_MS = 5_000;
@@ -25,6 +29,8 @@ type WorkerDependencies = {
     orderId: string,
   ) => Promise<void>;
   markPaymentFailed: (orderId: string) => Promise<void>;
+  /** False if no recorded payment has this ID. */
+  recordRefund?: (paymentId: string) => Promise<boolean>;
   logError?: (message: string, error: unknown) => void;
 };
 
@@ -38,6 +44,15 @@ export const createRazorpayWebhookWorker = (
     const orderId = event.orderId;
 
     if (event.event === "payment.authorized") return;
+
+    if (["refund.created", "refund.processed", "refund.failed"].includes(event.event)) {
+      if (!paymentId) throw new WebhookReviewError("Refund event without a payment ID");
+      // The event only starts the check. The refund state is read from Razorpay.
+      if (!(await dependencies.recordRefund?.(paymentId))) {
+        throw new Error("The refunded payment is not recorded as paid");
+      }
+      return;
+    }
 
     if (
       event.event !== "payment.captured" &&
@@ -84,6 +99,12 @@ export const createRazorpayWebhookWorker = (
 
     if (remotePayment.status === "authorized") return;
 
+    // Refunded before it was recorded here. Whether the student keeps the
+    // registration is a decision for an administrator.
+    if (remotePayment.status === "refunded") {
+      throw new WebhookReviewError("Razorpay reports this payment as refunded");
+    }
+
     throw new Error(
       `Razorpay payment is not in a final state: ${String(remotePayment.status)}`,
     );
@@ -129,20 +150,6 @@ export const createRazorpayWebhookWorker = (
   };
 
   return { processPendingEvents };
-};
-
-const getRazorpay = () => {
-  const keyId = process.env.RAZORPAY_KEY_ID;
-  const keySecret = process.env.RAZORPAY_KEY_SECRET;
-
-  if (!keyId || !keySecret) {
-    throw new Error("Razorpay worker configuration is incomplete");
-  }
-
-  return {
-    instance: new Razorpay({ key_id: keyId, key_secret: keySecret }),
-    keySecret,
-  };
 };
 
 const reconcileCapturedPayment = async (
@@ -205,21 +212,7 @@ export const startRazorpayWebhookWorker = (port: number) => {
   const worker = createRazorpayWebhookWorker({
     events,
 
-    listPendingEvents: async () => {
-      const now = new Date();
-
-      return RazorpayWebhookEvent.find({
-        $or: [
-          { status: { $in: ["pending", "failed"] } },
-          { status: "processing", leaseUntil: { $lte: now } },
-          { status: "processing", leaseUntil: null },
-        ],
-      })
-        .sort({ receivedAt: 1 })
-        .limit(BATCH_SIZE)
-        .select({ eventId: 1 })
-        .lean();
-    },
+    listPendingEvents: () => events.listDue(BATCH_SIZE),
 
     fetchPayment: async (paymentId) => {
       const { instance } = getRazorpay();
@@ -234,8 +227,10 @@ export const startRazorpayWebhookWorker = (port: number) => {
     reconcileCapturedPayment: (paymentId, orderId) =>
       reconcileCapturedPayment(paymentId, orderId, port),
 
+    recordRefund: async (paymentId) => (await syncRefunds(paymentId)) !== null,
+
     markPaymentFailed: async (orderId) => {
-      await Payment.updateOne(
+      const failed = await Payment.findOneAndUpdate(
         {
           razorpayOrderId: orderId,
           status: "created",
@@ -243,13 +238,30 @@ export const startRazorpayWebhookWorker = (port: number) => {
         },
         { $set: { status: "failed" } },
       );
+      // The status is recorded, so a problem with the email must not repeat the event.
+      if (failed) {
+        await queuePaymentFailedEmail(failed).catch((error) =>
+          console.error("Planning the payment failure email failed:", error)
+        );
+      }
     },
   });
 
   const runWorkerTick = async () => {
     if (activeWorkerRun) return;
 
-    const task = worker.processPendingEvents();
+    const task = (async () => {
+      try {
+        // One order per run keeps the number of requests to Razorpay low.
+        await reconcileNextOrder({
+          fetchOrderPayments: (orderId) => getRazorpay().instance.orders.fetchPayments(orderId),
+          receive: events.receive,
+        });
+      } catch (error) {
+        console.error("Payment reconciliation error:", error);
+      }
+      await worker.processPendingEvents();
+    })();
     activeWorkerRun = task;
 
     try {

@@ -1,10 +1,8 @@
+import { API_URL } from "../../apiUrl";
 import { useEffect, useState } from "react";
 import "./SeminarAccess.css";
 import StudentLiveRoom from "./StudentLiveRoom";
 
-const API_URL =
-  import.meta.env.VITE_API_URL ||
-  "https://star-steps-online-seminar.onrender.com/api/v1";
 
 interface SeminarRegistration {
   registrationId: string;
@@ -14,6 +12,15 @@ interface SeminarRegistration {
   seminarDate: string;
   seminarTime: string;
   seminarSlot: string;
+}
+
+/** Without access: shown for information only. */
+interface OtherRegistration {
+  registrationId: string;
+  studentName: string;
+  seminarName: string;
+  seminarSlot: string;
+  status: "payment pending" | "cancelled" | "seat released" | "refunded";
 }
 
 interface ApiResponse {
@@ -71,6 +78,7 @@ export default function SeminarAccess() {
   const [otp, setOtp] = useState("");
   const [stage, setStage] = useState<"email" | "otp" | "registrations">("email");
   const [registrations, setRegistrations] = useState<SeminarRegistration[]>([]);
+  const [others, setOthers] = useState<OtherRegistration[]>([]);
   const [selected, setSelected] = useState<string>("");
   const [selectedRegistration, setSelectedRegistration] =
     useState<SeminarRegistration | null>(null);
@@ -144,9 +152,11 @@ export default function SeminarAccess() {
     const result = await api<{
       success: boolean;
       registrations: SeminarRegistration[];
+      others?: OtherRegistration[];
     }>("/registrations");
 
     setRegistrations(result.registrations || []);
+    setOthers(result.others || []);
     setStage("registrations");
   }
 
@@ -163,10 +173,12 @@ export default function SeminarAccess() {
         const registrationResult = await api<{
           success: boolean;
           registrations: SeminarRegistration[];
+          others?: OtherRegistration[];
         }>("/registrations");
 
         if (!active) return;
         setRegistrations(registrationResult.registrations || []);
+        setOthers(registrationResult.others || []);
         setStage("registrations");
       } catch {
         // No active student session; show the email verification screen.
@@ -228,6 +240,7 @@ export default function SeminarAccess() {
       setEmail("");
       setOtp("");
       setRegistrations([]);
+      setOthers([]);
       setSelected("");
       setStage("email");
       setMessage("You have been signed out.");
@@ -280,6 +293,7 @@ export default function SeminarAccess() {
     setStage("email");
     setOtp("");
     setRegistrations([]);
+    setOthers([]);
     setSelected("");
     setSelectedRegistration(null);
     setMessage("");
@@ -432,6 +446,23 @@ export default function SeminarAccess() {
                         </small>
                       </span>
                     </button>
+                  ))}
+                </div>
+              )}
+
+              {others.length > 0 && (
+                <div className="seminar-empty">
+                  {others.map((item) => (
+                    <div key={item.registrationId}>
+                      <strong>{item.seminarName}</strong> · {item.seminarSlot} · {item.studentName}:{" "}
+                      {item.status === "cancelled"
+                        ? "cancelled. Please contact Star Steps if you have paid."
+                        : item.status === "refunded"
+                        ? "your payment was refunded, so live access has ended. Please contact Star Steps if this is not right."
+                        : item.status === "seat released"
+                        ? "your seat was released. If you have not paid, register again with the same name and email. If you have paid, please contact Star Steps."
+                        : "payment pending. Register again with the same name and email to pay."}
+                    </div>
                   ))}
                 </div>
               )}

@@ -69,6 +69,19 @@ Vite still warns that the main JavaScript file is larger than 500 kB (1,109 kB, 
 | Low | Nginx error logs can contain an admin's search text when the API is down | Keep logs restricted |
 | Low | With IPv6, one visitor can use many addresses to avoid limits | Leave out `AAAA` records at first |
 
+## Follow-up: files in `deployment/`
+
+The configuration was moved unchanged from the guide into `deployment/nginx`, in one file for log format, limits and sites. Tested on 2026-12-25 through the compose file, without network access and with a temporary self-signed certificate:
+
+| Test | Result |
+|---|---|
+| Nginx 1.30.9 container, 39 checks: redirects, certificate path, page refresh, `/payment-failed`, caching, headers, unknown hosts, TLS versions, forwarded headers, request size, rate limits, hidden payment links in logs | PASS, 39 of 39 |
+| Container with a read-only file system, reduced rights and health check | PASS |
+| Certificate-only container | PASS |
+| `nginx -t` with Nginx 1.24.0, the version in Ubuntu 24.04 | PASS |
+
+Host networking of the container was not tested, because it needs a Linux server.
+
 ## Follow-up: application changes on the same day
 
 Two risks found by this audit were then fixed in the application:

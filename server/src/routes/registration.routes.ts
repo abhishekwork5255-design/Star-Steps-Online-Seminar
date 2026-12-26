@@ -1,72 +1,68 @@
-import { Router } from "express";
+import { Router, type Request, type Response } from "express";
 import mongoose from "mongoose";
+import { z } from "zod";
+import Payment from "../models/Payment.js";
 import Registration from "../models/Registration.js";
 import RegistrationJourneyEvent from "../models/RegistrationJourneyEvent.js";
 import { generateTrackingId } from "../services/students/tracking-id.service.js";
 import { getOrCreateStudent } from "../services/students/student-id.service.js";
-import NotificationSettings from "../models/NotificationSettings.js";
-import NotificationLog from "../models/NotificationLog.js";
-import { sendEmail } from "../services/notifications/email.service.js";
 import {
-  renderTemplate,
-  defaultEmailSubject,
-  defaultEmailTemplate,
-} from "../services/notifications/template.service.js";
-import Automation from "../models/Automation.js";
-import CommunicationLog from "../models/CommunicationLog.js";
-import { requireAdminSession } from "../middleware/adminAuth.middleware.js";
-import {
-  getStudentIdentityHash,
-  normalizeStudentIdentity,
-} from "../services/students/student-lifecycle-lock.service.js";
+  queueRegistrationMessages,
+  sendRegistrationMessages,
+  wantedRegistrationMessages,
+} from "../services/notifications/notification-job.service.js";
+import { registrationLimiters } from "../middleware/publicRateLimit.middleware.js";
+import { currentAdmin, requireAdminSession, requirePermission } from "../middleware/adminAuth.middleware.js";
+import { recordAudit } from "../services/admin/audit.service.js";
+import { getStudentIdentityHash } from "../services/students/student-lifecycle-lock.service.js";
 import { studentLifecycleLock } from "../services/students/studentLifecycleLock.instance.js";
+import {
+  SeminarError,
+  assertSeatAvailable,
+  lockSeminar,
+  seminarSnapshot,
+} from "../services/seminars/seminar.service.js";
+import { SEAT_HOLD_MINUTES, newHold, reviveRegistration } from "../services/seminars/seat-hold.service.js";
 import { requireAllowedAdminOrigin } from "../middleware/adminOrigin.middleware.js";
 import {
   BulkDeleteError,
   MAX_BULK_DELETE,
   bulkDeleteRegistrations,
 } from "../services/registrations/bulk-delete-registrations.service.js";
-import { purgeArtifactsIfRegistrationDeleted } from "../services/registrations/registration-artifacts.service.js";
 
 const router = Router();
 
-router.post("/", async (req, res) => {
+const registrationSchema = z.object({
+  seminarId: z.string().regex(/^[a-f0-9]{24}$/i),
+  studentName: z.string().trim().min(1).max(120),
+  parentName: z.string().trim().max(120).nullish(),
+  phone: z.string().trim().regex(/^\+?[\d\s()-]{8,20}$/),
+  email: z.string().trim().max(254).pipe(z.email()),
+  age: z.number().int().min(5).max(120).nullish(),
+  grade: z.string().trim().max(120).nullish(),
+});
+
+const invalidField: Record<string, string> = {
+  seminarId: "Select a seminar from the list. If no list is shown, refresh the page.",
+  studentName: "Enter the student's full name (at most 120 characters).",
+  phone: "Enter a valid phone number.",
+  email: "Enter a valid email address.",
+  age: "Enter a valid age.",
+};
+
+router.post("/", registrationLimiters, async (req: Request, res: Response) => {
   try {
-    const {
-      studentName,
-      parentName,
-      phone,
-      email,
-      age,
-      grade,
-      seminarName,
-      seminarDate,
-      seminarTime,
-      seminarSlot,
-    } = req.body;
-
-    if (
-      !studentName ||
-      !phone ||
-      !email ||
-      !seminarName ||
-      !seminarDate ||
-      !seminarTime ||
-      !seminarSlot
-    ) {
+    const input = registrationSchema.safeParse(req.body ?? {});
+    if (!input.success) {
       return res.status(400).json({
         success: false,
-        message: "Student name, phone, email and seminar slot are required",
+        message: invalidField[String(input.error.issues[0].path[0])] ?? "The registration details are not valid.",
       });
     }
-
-    const identity = normalizeStudentIdentity(studentName, email);
-    if (!identity.emailNormalized || !identity.studentNameNormalized) {
-      return res.status(400).json({
-        success: false,
-        message: "Student name and email are required",
-      });
-    }
+    const { seminarId, studentName, phone, email } = input.data;
+    const parentName = input.data.parentName ?? undefined;
+    const age = input.data.age ?? undefined;
+    const grade = input.data.grade ?? undefined;
 
     const identityHash = getStudentIdentityHash(studentName, email);
     const lifecycleToken = await studentLifecycleLock.acquireWithRetry(identityHash);
@@ -77,12 +73,33 @@ router.post("/", async (req, res) => {
       });
     }
 
-    const { student, registration, trackingId } = await (async () => {
+    const messages = await wantedRegistrationMessages();
+
+    const booking = await (async () => {
       const session = await mongoose.startSession();
       try {
         return await session.withTransaction(async () => {
+          const seminar = await lockSeminar(seminarId, session);
+          if (!seminar) throw new SeminarError(404, "This seminar is not available.");
+
           const student = await getOrCreateStudent(studentName, email, session);
+          const existing = await Registration.findOne({
+            seminar: seminar._id,
+            student: student._id,
+            status: { $ne: "cancelled" },
+          }).session(session).sort({ status: -1 }); // "registered" before "expired"
+          if (existing?.status === "expired") {
+            // A payment that arrived too late is decided by an administrator.
+            if (!(await Payment.exists({ registrationId: existing._id, status: "paid" }).session(session))) {
+              await reviveRegistration(existing, seminar, session);
+            }
+          }
+          if (existing) return { existing };
+
+          await assertSeatAvailable(seminar, session);
+
           const trackingId = generateTrackingId();
+          const details = seminarSnapshot(seminar);
           const [registration] = await Registration.create(
             [{
               trackingId,
@@ -94,10 +111,10 @@ router.post("/", async (req, res) => {
               email,
               age,
               grade,
-              seminarName,
-              seminarDate,
-              seminarTime,
-              seminarSlot,
+              seminar: seminar._id as mongoose.Types.ObjectId,
+              seminarStartsAt: seminar.startsAt,
+              ...details,
+              ...newHold(),
             }],
             { session }
           );
@@ -111,11 +128,16 @@ router.post("/", async (req, res) => {
               description: "Seminar registration was successfully submitted.",
               source: "system",
               actor: "system",
-              metadata: { seminarName, seminarDate, seminarSlot },
+              metadata: { seminarId, ...details },
             }],
             { session }
           );
+          await queueRegistrationMessages(registration._id as mongoose.Types.ObjectId, messages, session);
           return { student, registration, trackingId };
+        }, {
+          readPreference: "primary",
+          readConcern: { level: "snapshot" },
+          writeConcern: { w: "majority" },
         });
       } finally {
         await session.endSession();
@@ -128,123 +150,35 @@ router.post("/", async (req, res) => {
       )
     );
 
-    // Load notification settings
-    let settings = null;
-
-    try {
-      settings = await NotificationSettings.findOne();
-    } catch (error) {
-      console.error("Settings load error:", error);
-    }
-
-    const variables = {
-      studentId: student.studentId,
-      studentName,
-      parentName: parentName || "Parent",
-      phone,
-      email,
-      age: age ?? "",
-      grade: grade || "",
-      seminarName,
-      seminarDate,
-      seminarTime,
-      seminarSlot,
-      registrationDate: new Date().toLocaleDateString("en-IN"),
-    };
-
-    const registrationAutomation = await Automation.findOne({
-      key: "registration_confirmation",
-    });
-    const registrationEmailActive =
-      registrationAutomation?.active ?? true;
-
-    // EMAIL NOTIFICATION
-    if ((settings?.emailEnabled ?? true) && registrationEmailActive) {
-      const emailSubject = renderTemplate(
-        settings?.emailSubject || defaultEmailSubject,
-        variables
-      );
-
-      const emailHTML = renderTemplate(
-        settings?.emailTemplate || defaultEmailTemplate,
-        variables
-      );
-
-      try {
-        await sendEmail({
-          to: email,
-          subject: emailSubject,
-          html: emailHTML,
+    if (booking.existing) {
+      const { existing } = booking;
+      if (await Payment.exists({ registrationId: existing._id, status: "paid" })) {
+        return res.status(409).json({
+          success: false,
+          message: existing.status === "expired"
+            ? "We received a payment for this student after the seat was released. Please contact Star Steps, and do not pay again."
+            : "This student is already registered and paid for this seminar.",
         });
-
-        await NotificationLog.create({
-          registrationId: registration._id,
-          studentName,
-          recipient: email,
-          channel: "email",
-          status: "sent",
-          message: emailSubject,
-          error: "",
-        });
-        await CommunicationLog.create({
-          automationKey: "registration_confirmation",
-          registrationId: registration._id,
-          studentName,
-          recipient: email,
-          channel: "email",
-          templateName: "Registration Confirmed - Star Steps",
-          status: "sent",
-          attempt: 1,
-          message: emailSubject,
-        }).catch((logError) =>
-          console.error("Registration communication log error:", logError)
-        );
-        await Automation.updateOne(
-          { key: "registration_confirmation" },
-          { $inc: { successCount: 1 }, $set: { lastExecutionAt: new Date() } }
-        );
-      } catch (error) {
-        const errorMessage =
-          error instanceof Error ? error.message : "Email sending failed";
-
-        console.error("Email notification error:", errorMessage);
-
-        try {
-          await NotificationLog.create({
-            registrationId: registration._id,
-            studentName,
-            recipient: email,
-            channel: "email",
-            status: "failed",
-            message: emailSubject,
-            error: errorMessage,
-          });
-          await CommunicationLog.create({
-            automationKey: "registration_confirmation",
-            registrationId: registration._id,
-            studentName,
-            recipient: email,
-            channel: "email",
-            templateName: "Registration Confirmed - Star Steps",
-            status: "failed",
-            attempt: 1,
-            error: errorMessage,
-          });
-          await Automation.updateOne(
-            { key: "registration_confirmation" },
-            { $inc: { failureCount: 1 }, $set: { lastExecutionAt: new Date() } }
-          );
-        } catch (logError) {
-          console.error("Email log save error:", logError);
-        }
       }
-
-      // An admin may have deleted this registration while the email was sending.
-      await purgeArtifactsIfRegistrationDeleted(registration._id).catch(
-        (cleanupError) =>
-          console.error("Late registration log cleanup failed:", cleanupError)
-      );
+      // Lets a student who left before paying continue. The visitor has not
+      // proved who they are, so no stored contact details are returned.
+      return res.json({
+        success: true,
+        alreadyRegistered: true,
+        message: "This student is already registered. Please complete the payment.",
+        holdMinutes: SEAT_HOLD_MINUTES,
+        registration: {
+          _id: existing._id,
+          seminarName: existing.seminarName,
+          seminarSlot: existing.seminarSlot,
+        },
+      });
     }
+
+    const { student, registration, trackingId } = booking;
+
+    // Failures are stored and can be repeated, so they do not affect the answer.
+    await sendRegistrationMessages(registration._id as mongoose.Types.ObjectId);
 
     return res.status(201).json({
       success: true,
@@ -252,8 +186,12 @@ router.post("/", async (req, res) => {
       studentId: student.studentId,
       trackingId,
       registration,
+      holdMinutes: SEAT_HOLD_MINUTES,
     });
   } catch (error) {
+    if (error instanceof SeminarError) {
+      return res.status(error.status).json({ success: false, message: error.message });
+    }
     console.error("Registration error:", error);
 
     return res.status(500).json({
@@ -266,6 +204,7 @@ router.post("/", async (req, res) => {
 router.post(
   "/bulk-delete",
   requireAdminSession,
+  requirePermission("registrations.delete"),
   requireAllowedAdminOrigin,
   async (req, res) => {
     const registrationIds: unknown = req.body?.registrationIds;
@@ -299,6 +238,11 @@ router.post(
       const result = await bulkDeleteRegistrations([
         ...new Set(registrationIds.map((id) => id.toLowerCase())),
       ]);
+      await recordAudit(currentAdmin(res), {
+        action: "registration.deleted", targetType: "registration",
+        targetId: result.deletedCount === 1 ? result.deletedRegistrationIds[0] : "",
+        metadata: { count: result.deletedCount, registrationIds: result.deletedRegistrationIds },
+      });
       return res.json({ success: true, ...result });
     } catch (error) {
       if (error instanceof BulkDeleteError) {
@@ -317,7 +261,7 @@ router.post(
   }
 );
 
-router.get("/", requireAdminSession, async (_req, res) => {
+router.get("/", requireAdminSession, requirePermission("registrations", "live"), async (_req, res) => {
   try {
     const registrations = await Registration.find().sort({
       createdAt: -1,

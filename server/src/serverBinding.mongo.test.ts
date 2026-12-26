@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import dotenv from "dotenv";
+import { productionEnv } from "./config/productionEnv.fixture.js";
 import mongoose, { Types } from "mongoose";
 import Payment from "./models/Payment.js";
 import RazorpayWebhookEvent from "./models/RazorpayWebhookEvent.js";
@@ -102,12 +103,9 @@ before(async () => {
         PATH: process.env.PATH,
         HOME: process.env.HOME,
         DOTENV_CONFIG_PATH: "/dev/null",
-        NODE_ENV: "production",
+        ...productionEnv,
         PORT: String(port),
         MONGODB_URI: testUri.toString(),
-        RAZORPAY_KEY_ID: "fake-id",
-        RAZORPAY_KEY_SECRET: "fake-secret",
-        RAZORPAY_WEBHOOK_SECRET: "fake-webhook-secret",
       },
     }
   );

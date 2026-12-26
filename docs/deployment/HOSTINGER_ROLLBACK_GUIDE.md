@@ -35,7 +35,7 @@ The saved log may contain personal data. Delete it after the investigation.
 
 ```bash
 readlink "/proc/$(pm2 pid starsteps-api)/cwd"      # previous release
-curl -fsS https://api.starsteps.in/api/v1/health
+curl -fsS https://api.starsteps.in/api/v1/health/ready
 curl -fsS https://api.starsteps.in/api/v1/payments/fee
 curl -so /dev/null -w '%{http_code}\n' https://api.starsteps.in/api/v1/registrations   # 401
 ```
@@ -56,6 +56,9 @@ Restart after restoring a copy. Delete old copies when they are no longer needed
 
 - **Do not restore the database just because the code was rolled back.** A restore loses every registration and payment made since the backup.
 - There is no migration system. Models currently only add fields, collections and indexes, which older code normally ignores. Check this again for each release that changes `server/src/models`.
+- **Releases from before seat holds do not know the registration status `expired`.** They count these registrations as taken seats, ignore refunds when a student joins, and send no change notices. Before such a rollback, set `ENABLE_SEAT_EXPIRY_SCHEDULER=false`. Nothing is lost, and the newer release continues with the same data.
+- **Releases from before individual accounts know only the shared password.** Keep `ADMIN_PASSWORD_HASH` in `api.env` until such a rollback is no longer needed. After the rollback everyone who has that password can sign in again, also people whose account was deactivated.
+- New unique indexes stay in the database after a rollback. They only refuse duplicates that would be errors in older releases too.
 - Restore only if data was damaged. Turn on maintenance mode, restore into a new database, compare it, and then switch `MONGODB_URI`. Afterwards, compare payments with the Razorpay dashboard.
 - Permanently deleted registrations can only be recovered from a backup.
 
@@ -67,7 +70,7 @@ Restart after restoring a copy. Delete old copies when they are no longer needed
 
 ## 6. Maintenance mode
 
-As `ops`, in the website and API `server` blocks of `/etc/nginx/sites-available/starsteps`, add this line directly below `server_name`:
+As `ops`, in the website and API `server` blocks of `/etc/nginx/conf.d/starsteps.conf`, add this line directly below `server_name`:
 
 ```nginx
 return 503;
@@ -87,7 +90,7 @@ To stop the background jobs as well, run `pm2 stop starsteps-api` as `deploy`.
 
 1. Create a new key at the provider, update `api.env` and restart.
 2. Disable the old key.
-3. Change `ADMIN_SESSION_SECRET` and `ADMIN_PASSWORD_HASH` if admin access may be affected.
+3. If admin access may be affected, change `ADMIN_SESSION_SECRET`, which signs everyone out, and reset the passwords of the affected accounts. Check the audit log.
 4. Review provider, admin and server logs for the affected period.
 
 ## After a rollback

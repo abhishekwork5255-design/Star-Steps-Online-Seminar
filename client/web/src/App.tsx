@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { API_URL } from "./apiUrl";
+import { useCallback, useEffect, useState } from "react";
 import {
   ArrowRight,
   CheckCircle2,
@@ -13,20 +14,19 @@ import PhoneInput from "react-phone-number-input";
 import "react-phone-number-input/style.css";
 import "./App.css";
 import AdminDashboard from "./AdminDashboard";
+import AdminResetPassword from "./AdminResetPassword";
+import PaymentFailedPage from "./PaymentFailedPage";
+import PaymentSuccessPage from "./PaymentSuccessPage";
+import { clearPaymentProblem, readPaymentProblem, showPaymentProblem } from "./paymentProblem";
+import {
+  isNonEmptyString,
+  isPaymentConfirmation,
+  isRecord,
+  type PaymentConfirmation,
+} from "./paymentConfirmation";
+import SeminarPicker from "./components/seminar/SeminarPicker";
+import { isSeminarList, type PublicSeminar } from "./components/seminar/publicSeminar";
 import SeminarAccess from "./components/seminar/SeminarAccess";
-
-interface PaymentConfirmation {
-  registrationId: string;
-  studentId: string;
-  studentName: string;
-  email: string;
-  phone: string;
-  seminarSlot: string;
-  amount: number;
-  currency: string;
-  paymentId: string;
-  status: string;
-}
 
 interface PaymentOrder {
   success: true;
@@ -99,15 +99,6 @@ declare global {
   }
 }
 
-const API_URL = import.meta.env.VITE_API_URL || "https://star-steps-online-seminar.onrender.com/api/v1";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-
-function isNonEmptyString(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
-}
 
 function responseMessage(value: unknown, fallback: string): string {
   return isRecord(value) && isNonEmptyString(value.message)
@@ -149,23 +140,6 @@ function isResumePaymentOrder(value: unknown): value is ResumePaymentOrder {
   );
 }
 
-function isPaymentConfirmation(value: unknown): value is PaymentConfirmation {
-  return (
-    isRecord(value) &&
-    isNonEmptyString(value.registrationId) &&
-    typeof value.studentId === "string" &&
-    typeof value.studentName === "string" &&
-    typeof value.email === "string" &&
-    typeof value.phone === "string" &&
-    typeof value.seminarSlot === "string" &&
-    typeof value.amount === "number" &&
-    Number.isFinite(value.amount) &&
-    isNonEmptyString(value.currency) &&
-    isNonEmptyString(value.paymentId) &&
-    isNonEmptyString(value.status)
-  );
-}
-
 function isPaymentVerificationResponse(
   value: unknown
 ): value is { success: true; confirmation: PaymentConfirmation } {
@@ -176,8 +150,11 @@ function isPaymentVerificationResponse(
   );
 }
 
+const HOLD_NOTICE = "Please complete your payment within 15 minutes. After that, your seat may be released.";
+
 interface RegistrationResponse {
   success: true;
+  alreadyRegistered?: boolean;
   registration: { _id?: string; id?: string };
 }
 
@@ -204,7 +181,6 @@ function isRazorpayPaymentResponse(
 }
 
 const SEMINAR_DETAILS = {
-  courseName: "Airline Customer Care Executive / Ground Staff",
   shortName: "Airline & Airport Careers",
   introduction:
     "Discover how the airline and airport industry works, understand the responsibilities of ground staff, and explore the skills needed to build a career in passenger services.",
@@ -266,85 +242,6 @@ const SEMINAR_DETAILS = {
 
 
 function MessageCircleIcon() { return <Users />; }
-
-
-function PaymentSuccessPage() {
-  const [confirmation] = useState<PaymentConfirmation | null>(() => {
-    try {
-      const stored: unknown = JSON.parse(
-        sessionStorage.getItem("starsteps_payment_confirmation") || "null"
-      );
-      return isPaymentConfirmation(stored) ? stored : null;
-    } catch {
-      return null;
-    }
-  });
-
-  if (!confirmation) {
-    return (
-      <div className="payment-success-empty">
-        <h2>Confirmation not available</h2>
-        <p>Please check your payment confirmation email or contact support.</p>
-        <a href="/">Back to Website</a>
-      </div>
-    );
-  }
-
-  return (
-    <main className="payment-success-page">
-      <div className="payment-confirmation-card">
-        <div className="confirmation-top">
-          <div className="confirmation-brand">
-            <span className="confirmation-brand-mark">S</span>
-            <div><strong>STAR-STEPS</strong><small>SEMINAR REGISTRATION</small></div>
-          </div>
-          <span className="confirmation-paid"><CheckCircle2 size={16} /> PAYMENT SUCCESSFUL</span>
-        </div>
-
-        <div className="confirmation-welcome">
-          <div className="confirmation-check"><CheckCircle2 size={30} /></div>
-          <h2>You're officially registered!</h2>
-          <p>Your seminar seat has been confirmed. We look forward to seeing you.</p>
-        </div>
-
-        <div className="confirmation-course">
-          <span>YOUR SEMINAR</span>
-          <h3>{SEMINAR_DETAILS.courseName}</h3>
-          <p>{confirmation.seminarSlot}</p>
-        </div>
-
-        <div className="confirmation-details">
-          <div><span>STUDENT NAME</span><strong>{confirmation.studentName}</strong></div>
-          <div><span>STUDENT ID</span><strong>{confirmation.studentId || "Not assigned"}</strong></div>
-          <div><span>EMAIL ADDRESS</span><strong>{confirmation.email}</strong></div>
-          <div><span>REGISTRATION ID</span><strong>{confirmation.registrationId}</strong></div>
-          <div><span>PAYMENT ID</span><strong className="confirmation-reference">{confirmation.paymentId}</strong></div>
-          <div><span>PAYMENT STATUS</span><strong className="confirmation-status">Paid · Confirmed</strong></div>
-          <div>
-            <span>AMOUNT PAID</span>
-            <strong className="confirmation-amount">
-              {new Intl.NumberFormat("en-IN", {
-                style: "currency",
-                currency: confirmation.currency || "INR",
-                maximumFractionDigits: 2
-              }).format(confirmation.amount)}
-            </strong>
-          </div>
-        </div>
-
-        <div className="confirmation-email-note">
-          <CheckCircle2 size={18} />
-          <p>Your payment confirmation is recorded for <strong>{confirmation.email}</strong>. Receipt delivery is handled separately; please check your inbox or contact support if you need help.</p>
-        </div>
-
-        <div className="confirmation-actions">
-          <button type="button" onClick={() => window.print()} className="confirmation-print-btn">Print / Save Confirmation</button>
-          <a href="/" className="confirmation-home-btn">Back to Website</a>
-        </div>
-      </div>
-    </main>
-  );
-}
 
 
 function PaymentResumePage() {
@@ -475,14 +372,9 @@ function PaymentResumePage() {
             );
 
             window.location.href = "/payment-success";
-          } catch (error) {
-            setMessage(
-              error instanceof Error
-                ? error.message
-                : "Payment verification could not be completed. Please contact support."
-            );
-          } finally {
-            setLoading(false);
+          } catch {
+            // Razorpay took the payment. The API records it from the webhook.
+            showPaymentProblem({ kind: "unconfirmed", paymentId: paymentResponse.razorpay_payment_id });
           }
         },
         modal: {
@@ -574,8 +466,14 @@ function PaymentResumePage() {
 function HomePage() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [message, setMessage] = useState("");
-  const [pendingRegistrationId, setPendingRegistrationId] = useState<string | null>(null);
+  const [message, setMessage] = useState(() =>
+    readPaymentProblem()?.kind === "failed" ? "Your registration is saved. Use Pay Now to complete your payment." : ""
+  );
+  // Set again when the student returns from the payment failure page.
+  const [pendingRegistrationId, setPendingRegistrationId] = useState<string | null>(() => {
+    const problem = readPaymentProblem();
+    return problem?.kind === "failed" ? problem.registrationId ?? null : null;
+  });
   const [paymentLoading, setPaymentLoading] = useState(false);
   const [form, setForm] = useState({
     studentName: "",
@@ -584,11 +482,37 @@ function HomePage() {
     email: "",
     age: "",
     grade: "",
-    seminarName: "Airline Customer Care Executive / Ground Staff Seminar",
-    seminarDate: "",
-    seminarTime: "",
-    seminarSlot: "Weekend Seminar",
   });
+  const [seminars, setSeminars] = useState<PublicSeminar[] | null>(null);
+  const [seminarsFailed, setSeminarsFailed] = useState(false);
+  const [seminarId, setSeminarId] = useState("");
+  // Stays on screen while the payment is open, also if the seminar fills up.
+  const [bookedSeminar, setBookedSeminar] = useState<PublicSeminar | null>(null);
+
+  const loadSeminars = useCallback(async (isActive: () => boolean = () => true) => {
+    try {
+      const response = await fetch(`${API_URL}/seminars`);
+      const data = await readJson(response);
+      if (!response.ok || !isSeminarList(data)) throw new Error("Seminar list unavailable");
+      if (!isActive()) return;
+      setSeminars(data.seminars);
+      setSeminarsFailed(false);
+      const open = data.seminars.filter((seminar) => seminar.availability === "open");
+      setSeminarId((current) =>
+        open.some((seminar) => seminar.id === current) ? current : open.length === 1 ? open[0].id : ""
+      );
+    } catch {
+      if (isActive()) setSeminarsFailed(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    // Read above. A later visit in this tab starts with an empty form.
+    clearPaymentProblem();
+    void Promise.resolve().then(() => loadSeminars(() => active));
+    return () => { active = false; };
+  }, [loadSeminars]);
 
   const update = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     setForm({ ...form, [e.target.name]: e.target.value });
@@ -609,7 +533,8 @@ function HomePage() {
     });
   };
 
-  const startPayment = async (registrationId: string) => {
+  const startPayment = async (registrationId: string, seminarName = bookedSeminar?.title) => {
+    let failureReason = "";
     setPaymentLoading(true);
     setMessage("");
 
@@ -677,20 +602,22 @@ function HomePage() {
             }
 
             sessionStorage.setItem("starsteps_payment_confirmation", JSON.stringify(verifyData.confirmation));
+            clearPaymentProblem();
             window.location.href = "/payment-success";
             setMessage("");
             setPendingRegistrationId(null);
-          } catch (verificationError) {
-            setMessage(
-              verificationError instanceof Error
-                ? verificationError.message
-                : "Payment verification could not be completed. Please contact us."
-            );
+          } catch {
+            // Razorpay took the payment. The API records it from the webhook.
+            showPaymentProblem({ kind: "unconfirmed", paymentId: response.razorpay_payment_id, seminarName });
           }
         },
         modal: {
           ondismiss: () => {
-            setMessage("Registration saved. You can complete your payment using Pay Now.");
+            if (failureReason) {
+              showPaymentProblem({ kind: "failed", registrationId, reason: failureReason, seminarName });
+              return;
+            }
+            setMessage(`Registration saved. ${HOLD_NOTICE}`);
           },
         },
       };
@@ -702,10 +629,9 @@ function HomePage() {
       const checkout = new RazorpayCheckout(options);
 
       checkout.on("payment.failed", (response) => {
-        setMessage(
-          response?.error?.description ||
-            "Payment failed. You can try again using Pay Now."
-        );
+        // Checkout stays open, so the student can try another method first.
+        failureReason = response?.error?.description || "Payment failed.";
+        setMessage(failureReason);
       });
 
       checkout.open();
@@ -722,6 +648,11 @@ function HomePage() {
 
   const submitRegistration = async (e: React.FormEvent) => {
     e.preventDefault();
+    const seminar = seminars?.find((item) => item.id === seminarId);
+    if (!seminar) {
+      setMessage("Please select a seminar.");
+      return;
+    }
     setLoading(true);
     setMessage("");
 
@@ -731,6 +662,7 @@ function HomePage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...form,
+          seminarId,
           age: form.age ? Number(form.age) : undefined,
         }),
       });
@@ -738,6 +670,8 @@ function HomePage() {
       const data = await readJson(response);
 
       if (!response.ok) {
+        // The seminar may have become full or closed in the meantime.
+        if (response.status === 404 || response.status === 409) void loadSeminars();
         throw new Error(responseMessage(data, "Registration failed"));
       }
 
@@ -751,8 +685,13 @@ function HomePage() {
         throw new Error("Registration was successful, but its ID was not returned.");
       }
 
+      setBookedSeminar(seminar);
       setPendingRegistrationId(registrationId);
-      setMessage("Registration successful! Please complete your payment.");
+      setMessage(
+        data.alreadyRegistered
+          ? `You are already registered for this seminar. ${HOLD_NOTICE}`
+          : `Registration successful! ${HOLD_NOTICE}`
+      );
 
       setForm({
         studentName: "",
@@ -761,13 +700,9 @@ function HomePage() {
         email: "",
         age: "",
         grade: "",
-        seminarName: "Airline Customer Care Executive / Ground Staff Seminar",
-        seminarDate: "",
-        seminarTime: "",
-        seminarSlot: "Weekend Seminar",
       });
 
-      await startPayment(registrationId);
+      await startPayment(registrationId, seminar.title);
     } catch (error) {
       setMessage(
         error instanceof Error
@@ -860,7 +795,7 @@ function HomePage() {
             <div className="course-highlight-card">
               <span className="course-highlight-icon"><GraduationCap size={30} /></span>
               <span className="course-highlight-label">SEMINAR FOCUS</span>
-              <h3>{SEMINAR_DETAILS.courseName}</h3>
+              <h3>{SEMINAR_DETAILS.shortName}</h3>
               <p>Understand the role, discover the skills and explore your next career step.</p>
               <div className="course-highlight-bottom">
                 <span><CheckCircle2 size={17} /> Industry introduction</span>
@@ -1074,10 +1009,19 @@ function HomePage() {
             <div className="form-card">
               <div className="form-header">
                 <div className="form-icon"><GraduationCap /></div>
-                <div><h3>Reserve Your Spot</h3><p>Airline Customer Care Executive / Ground Staff Seminar</p></div>
+                <div><h3>Reserve Your Spot</h3><p>Choose a seminar and enter your details</p></div>
               </div>
 
               <form onSubmit={submitRegistration}>
+                <SeminarPicker
+                  seminars={bookedSeminar ? [bookedSeminar] : seminars}
+                  failed={seminarsFailed}
+                  selectedId={bookedSeminar?.id ?? seminarId}
+                  booked={Boolean(bookedSeminar)}
+                  onSelect={setSeminarId}
+                  onRetry={() => void loadSeminars()}
+                />
+
                 <div className="form-row">
                   <div className="field">
                     <label>Full Name *</label>
@@ -1128,31 +1072,6 @@ function HomePage() {
                   </div>
                 </div>
 
-                <div className="field">
-                  <label>Seminar Name *</label>
-                  <input name="seminarName" value={form.seminarName} onChange={update} required />
-                </div>
-
-                <div className="form-row">
-                  <div className="field">
-                    <label>Seminar Date *</label>
-                    <input type="date" name="seminarDate" value={form.seminarDate} onChange={update} min={new Date().toISOString().split("T")[0]} required />
-                  </div>
-                  <div className="field">
-                    <label>Seminar Time *</label>
-                    <input type="time" name="seminarTime" value={form.seminarTime} onChange={update} required />
-                  </div>
-                </div>
-
-                <div className="field">
-                  <label>Choose Seminar Format *</label>
-                  <select name="seminarSlot" value={form.seminarSlot} onChange={update} required>
-                    <option value="Weekend Seminar">Weekend Seminar</option>
-                    <option value="Online Seminar">Online Seminar</option>
-                    <option value="Upcoming Seminar">Upcoming Seminar</option>
-                  </select>
-                </div>
-
                 {pendingRegistrationId ? (
                   <button
                     className="submit-btn"
@@ -1164,14 +1083,14 @@ function HomePage() {
                     {!paymentLoading && <ArrowRight />}
                   </button>
                 ) : (
-                  <button className="submit-btn" type="submit" disabled={loading}>
+                  <button className="submit-btn" type="submit" disabled={loading || !seminarId}>
                     {loading ? "Submitting..." : "Register & Pay"}
                     {!loading && <ArrowRight />}
                   </button>
                 )}
 
                 {message && (
-                  <div className={`form-message ${message.toLowerCase().includes("successful") ? "success" : "error"}`}>
+                  <div className={`form-message ${/successful|already registered for|registration is saved/i.test(message) ? "success" : "error"}`}>
                     {message}
                   </div>
                 )}
@@ -1257,7 +1176,9 @@ function App() {
   const path = window.location.pathname;
   if (path === "/seminar/access") return <SeminarAccess />;
   if (path === "/admin") return <AdminDashboard />;
+  if (/^\/admin\/reset-password\/?$/.test(path)) return <AdminResetPassword />;
   if (path === "/payment-success") return <PaymentSuccessPage />;
+  if (path === "/payment-failed") return <PaymentFailedPage />;
   if (/^\/pay\/[^/]+\/?$/.test(path)) return <PaymentResumePage />;
   return <HomePage />;
 }
