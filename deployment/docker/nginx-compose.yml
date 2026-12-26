@@ -1,0 +1,37 @@
+# Optional: Nginx in a container instead of Ubuntu's Nginx package. Never run both.
+# Linux only. The API listens on 127.0.0.1, so Nginx shares the server's network.
+# That opens ports 80 and 443 only; no "ports" entry is needed or allowed.
+name: starsteps
+
+services:
+  nginx:
+    build: ../nginx
+    image: starsteps-nginx:1.30.9
+    network_mode: host
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /run
+      - /var/cache/nginx
+    cap_drop: [ALL]
+    cap_add: [CHOWN, NET_BIND_SERVICE, SETGID, SETUID]
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      # Docker resolves the "current" link when the container is created. Recreate it after each release.
+      - ${STARSTEPS_WEB_DIST:-/srv/starsteps/current/client/web/dist}:/srv/starsteps/current/client/web/dist:ro
+      - ${STARSTEPS_CERTIFICATES:-/etc/letsencrypt}:/etc/letsencrypt:ro
+      - ${STARSTEPS_ACME:-/var/www/letsencrypt}:/var/www/letsencrypt:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "14"
+
+  # Only for the first certificate: docker compose ... --profile bootstrap up -d bootstrap
+  bootstrap:
+    extends:
+      service: nginx
+    profiles: [bootstrap]
+    restart: "no"
+    command: ["nginx", "-c", "/etc/nginx/bootstrap/nginx.conf", "-g", "daemon off;"]

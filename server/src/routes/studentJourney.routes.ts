@@ -3,11 +3,12 @@ import Registration from "../models/Registration.js";
 import RegistrationJourneyEvent from "../models/RegistrationJourneyEvent.js";
 import Payment from "../models/Payment.js";
 import SeminarAttendance from "../models/SeminarAttendance.js";
-import { requireAdminSession } from "../middleware/adminAuth.middleware.js";
+import { requireAdminSession, requirePermission } from "../middleware/adminAuth.middleware.js";
 
 const router = Router();
 
 router.use(requireAdminSession);
+router.use(requirePermission("registrations"));
 
 function escapeRegex(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -96,7 +97,7 @@ router.get("/", async (req, res) => {
               type: "payment",
               title: `Payment ${payment.status}`,
               description:
-                `₹${(payment.amount / 100).toFixed(2)} ${payment.currency || "INR"}`,
+                `₹${payment.amount.toFixed(2)} ${payment.currency || "INR"}`,
               occurredAt: paymentDate,
               metadata: {
                 paymentId: String(payment._id),
@@ -166,6 +167,7 @@ router.get("/", async (req, res) => {
             status: payment.status,
             razorpayOrderId: payment.razorpayOrderId,
             razorpayPaymentId: payment.razorpayPaymentId,
+            refundStatus: payment.refundStatus || "",
             createdAt: payment.createdAt,
             updatedAt: payment.updatedAt,
           })),

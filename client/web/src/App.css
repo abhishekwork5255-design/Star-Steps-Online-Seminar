@@ -3144,3 +3144,38 @@ html {
   border-color: #e9b7b9 !important;
 }
 
+
+/* Seminar selection in the registration form */
+.seminar-picker { border: 0; padding: 0; margin: 0 0 18px; min-width: 0; display: grid; gap: 10px; }
+.seminar-picker legend { font-size: 13px; font-weight: 700; margin-bottom: 9px; color: #454b61; padding: 0; }
+.seminar-picker-note { margin: 0; padding: 14px; border-radius: 11px; background: #f7f7fa; font-size: 13px; color: var(--muted); }
+.seminar-picker-note button { border: 0; background: none; padding: 0; color: var(--orange); font-weight: 700; text-decoration: underline; cursor: pointer; }
+.seminar-choice { display: flex; align-items: flex-start; gap: 12px; padding: 14px; border: 1px solid #e5e5ec; border-radius: 11px; background: white; cursor: pointer; transition: .2s; }
+.seminar-choice.selected { border-color: var(--orange); box-shadow: 0 0 0 3px #E31B2315; }
+.seminar-choice:focus-within { border-color: var(--orange); }
+.seminar-choice.unavailable { cursor: not-allowed; background: #f7f7fa; }
+.seminar-choice.unavailable strong { color: var(--muted); }
+.seminar-choice input { margin: 3px 0 0; accent-color: var(--orange); flex-shrink: 0; }
+.seminar-choice > span { display: grid; gap: 4px; min-width: 0; font-size: 13px; color: var(--muted); }
+.seminar-choice strong { font-size: 14px; color: var(--navy); overflow-wrap: anywhere; }
+.seminar-choice-time { color: #454b61; font-weight: 600; }
+.seminar-choice-text { white-space: pre-line; overflow-wrap: anywhere; line-height: 1.5; }
+.seminar-choice-seats { font-size: 12px; font-weight: 700; color: #16734b; }
+.seminar-choice.unavailable .seminar-choice-seats { color: #b64232; }
+
+.confirmation-paid.payment-problem {
+  background: #fff4e5;
+}
+
+.confirmation-paid.payment-problem,
+.confirmation-check.payment-problem {
+  color: #b45309;
+}
+
+.payment-retry-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  text-decoration: none;
+}

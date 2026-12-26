@@ -5,9 +5,9 @@
 | Student Stage | Trigger | WhatsApp Template | Email | Initial Delay | Repeat Frequency | Maximum Attempts | Stop Condition | Admin Control |
 |---|---|---|---|---|---|---|---|---|
 | Form Started | Browser form interaction; no server event | None | None | 0 | 0 | 0 | Form abandoned or submitted | None |
-| Registration Completed | `POST /api/v1/registrations` succeeds | Not found: no registration WhatsApp call | Default/configured registration confirmation email | Immediate | Once per submission | 1 send attempt | Registration route stops after one email attempt; no automatic retry | Email enable/subject/template/event toggles exist, but registration route does not check `registrationConfirmation` or WhatsApp event |
-| Payment Pending | Razorpay order created by `POST /payments/create-order` | `starsteps_payment_reminder_2` | None | 5 minutes by default | 6 hours after successful sends; 5 minutes after send failure (defaults) | 5 failed attempts by default; successful reminders have no limit | Paid status, `remindersStopped=true`, newer pending payment, missing or deleted registration, or single-use token consumption | Pause/resume and timing through the automation |
-| Payment Successful | `/payments/verify` with valid signature and captured Razorpay payment | `starsteps_payment_success`, language `en`, PDF document header | Payment receipt email with attached PDF | Immediate after verification | Once per channel due to sent flags | 1 normal send attempt per channel; no automatic retry | Sent flags prevent another send | Not implemented |
+| Registration Completed | `POST /api/v1/registrations` succeeds | `starsteps_registration_success`, paused until its variables are checked | Default/configured registration confirmation email | Immediate | Once per registration | 5 attempts by default, only with `ENABLE_NOTIFICATION_RETRY_SCHEDULER=true` | Sent, dismissed, cancelled or deleted registration | Email enable/subject/template, `registrationConfirmation` toggle, automation pause, "Messages not delivered" |
+| Payment Pending | Razorpay order created by `POST /payments/create-order` | `starsteps_payment_reminder_2` | None | 5 minutes by default | 6 hours after successful sends; 5 minutes after send failure (defaults) | 5 sent reminders per registration and 5 failed attempts per order by default | Paid status, `remindersStopped=true`, newer pending payment, missing or deleted registration, or single-use token consumption | Pause/resume and timing through the automation |
+| Payment Successful | `/payments/verify` with valid signature and captured Razorpay payment | `starsteps_payment_success`, language `en`, PDF document header | Payment receipt email with attached PDF | Immediate after verification | Once per channel due to sent flags | 8 attempts by default, only with `ENABLE_RECEIPT_RETRY_SCHEDULER=true` | Sent flags prevent another send | Not implemented |
 | Seminar Scheduled | Administrator creates a live seminar session | None | Registration confirmation email contains seminar details | Immediate as part of registration | Not configured | Not configured | No dedicated scheduler | Create, start and end sessions |
 | Seminar Reminder | No implementation | None | None | Not configured | Not configured | Not configured | Not configured | Event toggles exist only as settings, with no sending implementation |
 | Seminar Completed | Administrator ends the live session; recorded in the journey | None | None | Not configured | Not configured | Not configured | Not configured | End session; no completion message is sent |
@@ -26,18 +26,15 @@ The public form collects:
 - Email
 - Age
 - Grade/education
-- Seminar name
-- Seminar date
-- Seminar time
-- Seminar format/slot
+- One seminar, selected from those the administrator published
 
-The form requires name, phone, email, seminar name, seminar date, seminar time, and slot. Phone is captured using an international phone input.
+The form requires name, phone, email and a seminar. Details of closed or full seminars are shown, but they cannot be selected. Phone is captured using an international phone input.
 
 ### 2. Registration submission
 
 `POST /registrations`:
 
-1. Validates required fields.
+1. Validates every field, and refuses seminars that are unpublished, closed, cancelled, started or full. A student who is already registered but has not paid gets the same registration back.
 2. Creates or reuses a normalized `Student`.
 3. Generates `SS-<year>-<sequence>` for a new student.
 4. Creates `Registration` with default `status=registered`.
@@ -56,7 +53,7 @@ A still-valid order is reused; creating a new one retires existing created payme
 
 ### 4. Abandoned payment
 
-If checkout closes, the existing Payment remains `created`. A failed payment is marked `failed` when the signed Razorpay webhook is processed.
+If checkout closes, the existing Payment remains `created`. After a failed attempt, `/payment-failed` offers another try. A failed payment is marked `failed` when the signed Razorpay webhook is processed.
 
 By default, the scheduler can send a reminder after 5 minutes and repeats 6 hours after a successful send. A failed send is retried after 5 minutes, up to 5 failed attempts. These values are configurable.
 
@@ -81,8 +78,10 @@ The verify route:
 9. Emails the PDF.
 10. Sends a WhatsApp document template.
 
-Email and WhatsApp receipt failures are not retried automatically. Sent flags, claims and leases prevent duplicates. A repeated verify with `receiptEmailSent=false` will retry email; same for WhatsApp. This is a retry-like behavior, but only when verification is called again.
+Email and WhatsApp receipt failures are retried automatically when `ENABLE_RECEIPT_RETRY_SCHEDULER=true` (off by default). A payment without any delivered receipt is listed for the administrator either way. Sent flags, claims and leases prevent duplicates. A repeated verify with `receiptEmailSent=false` will retry email; same for WhatsApp.
 
 ### 7. Seminar scheduling/completion
+
+Administrators create, publish, reschedule and cancel seminars under "Seminars". Rescheduling updates every active registration. Registered students are informed by email, and by WhatsApp once its templates are approved. An unpaid seat is held for 15 minutes; see [Unpaid seats](../INTEGRATIONS.md#unpaid-seats).
 
 Live seminar sessions can be scheduled, started and ended by an administrator. Attendance and completion are recorded in the registration journey. No 24-hour or 1-hour reminder implementation exists.

@@ -8,12 +8,14 @@ import type { AddressInfo } from "node:net";
 import { S3Client } from "@aws-sdk/client-s3";
 import dotenv from "dotenv";
 import jwt from "jsonwebtoken";
+import { createAdminCookie } from "../test-utils/adminCookie.js";
 import mongoose, { Types } from "mongoose";
 import Registration from "../models/Registration.js";
 import Student from "../models/Student.js";
 import Payment from "../models/Payment.js";
 import Journey from "../models/RegistrationJourneyEvent.js";
 import Attendance from "../models/SeminarAttendance.js";
+import Seminar from "../models/Seminar.js";
 import SeminarSession from "../models/SeminarSession.js";
 import NotificationLog from "../models/NotificationLog.js";
 import CommunicationLog from "../models/CommunicationLog.js";
@@ -76,8 +78,9 @@ const seminar = {
   seminarSlot: "15 Feb 2027, 11:00 AM",
 };
 
+let adminCookie = ""; // Set before every test.
 const cookie = (role = "admin") =>
-  `starsteps_admin_session=${jwt.sign({ role }, adminSecret, { expiresIn: "5m" })}`;
+  role === "admin" ? adminCookie : `starsteps_admin_session=${jwt.sign({ role }, adminSecret, { expiresIn: "5m" })}`;
 
 const post = async (
   path: string,
@@ -216,6 +219,7 @@ before(async () => {
 
 beforeEach(async () => {
   await Promise.all(Object.values(mongoose.models).map((model) => model.deleteMany({})));
+  adminCookie = await createAdminCookie();
 });
 
 after(async () => {
@@ -507,6 +511,7 @@ test("attachment keys are queued for cleanup unless shared or a receipt", async 
 });
 
 test("reminder worker never sends for a deleted registration", async () => {
+  process.env.WHATSAPP_DRY_RUN = "false"; // In dry-run mode the worker would not look at all.
   const registration = await makeRegistration(await makeStudent());
   await makePayment(registration._id, "created");
   assert.equal((await remove([String(registration._id)])).status, 200);
@@ -520,6 +525,7 @@ test("reminder worker never sends for a deleted registration", async () => {
   assert.equal(after?.remindersStopped, true);
   assert.equal(after?.reminderCount, 0);
   assert.equal(await CommunicationLog.countDocuments(), 0);
+  delete process.env.WHATSAPP_DRY_RUN;
 });
 
 test("payment captured after deletion is still recorded as paid", async () => {
@@ -924,8 +930,17 @@ test("paid but unreceipted payment is flagged at deletion and can be closed manu
   assert.equal(saved?.amount, 99);
 });
 
-const register = (studentName: string, email: string) =>
-  post("/registrations", { studentName, email, phone: "+910000000000", ...seminar });
+const makeSeminar = async (title = `Managed ${++counter}`) =>
+  String((await Seminar.create({
+    title, date: "2027-02-15", startTime: "11:00", endTime: "13:00",
+    startsAt: new Date("2027-02-15T05:30:00Z"), endsAt: new Date("2027-02-15T07:30:00Z"),
+    capacity: 50, published: true,
+  }))._id);
+
+const register = async (studentName: string, email: string, seminarId?: string) =>
+  post("/registrations", {
+    studentName, email, phone: "+910000000000", seminarId: seminarId ?? (await makeSeminar()),
+  });
 
 test("registration keeps the Student ID rule, including parallel sign-ups", async () => {
   const email = `rule${++counter}@example.com`;
@@ -951,9 +966,11 @@ test("concurrent registration and deletion never corrupts student identity", asy
   let current = String((await register("Race Student", email)).body.registration._id);
 
   for (let round = 0; round < 5; round++) {
+    // Prepared first, so that both requests start together.
+    const raceSeminar = await makeSeminar();
     const [deleted, created] = await Promise.all([
       remove([current]),
-      register("Race Student", email),
+      register("Race Student", email, raceSeminar),
     ]);
     assert.ok([200, 409].includes(deleted.status), `delete ${deleted.status}`);
     assert.equal(created.status, 201);

@@ -1,21 +1,36 @@
 import { Router } from "express";
+import type { Types } from "mongoose";
 import { z } from "zod";
 import NotificationSettings from "../models/NotificationSettings.js";
 import NotificationLog from "../models/NotificationLog.js";
-import { requireAdminSession } from "../middleware/adminAuth.middleware.js";
+import { currentAdmin, requireAdminSession, requirePermission } from "../middleware/adminAuth.middleware.js";
+import { actorLabel, recordAudit } from "../services/admin/audit.service.js";
 import { requireAllowedAdminOrigin } from "../middleware/adminOrigin.middleware.js";
 import Automation from "../models/Automation.js";
 import AutomationAudit from "../models/AutomationAudit.js";
 import CommunicationLog from "../models/CommunicationLog.js";
-import Registration from "../models/Registration.js";
-import { purgeArtifactsIfRegistrationDeleted } from "../services/registrations/registration-artifacts.service.js";
-import { sendEmail } from "../services/notifications/email.service.js";
-import { sendMetaWhatsAppTemplate } from "../services/notifications/meta-whatsapp.service.js";
+import Registration, { type IRegistration } from "../models/Registration.js";
+import { seedAutomations } from "../services/notifications/automation-defaults.service.js";
+import {
+  dismissNotification,
+  isNotificationRetryEnabled,
+  listFailedNotifications,
+  resendRegistrationMessage,
+  retryNotification,
+} from "../services/notifications/notification-job.service.js";
+import {
+  MIN_REMINDER_REPEAT_SECONDS,
+  sendPaymentReminderNow,
+} from "../services/notifications/payment-reminder.service.js";
+import { isWhatsAppDryRun } from "../services/notifications/meta-whatsapp.service.js";
 
 const router = Router();
 
 router.use(requireAdminSession);
 router.use(requireAllowedAdminOrigin);
+const mayRead = requirePermission("messages", "settings");
+const maySend = requirePermission("messages");
+const mayConfigure = requirePermission("settings");
 
 const automationSchema = z.object({
   name: z.string().trim().min(1).max(120).optional(),
@@ -63,7 +78,7 @@ const settingsSchema = z.object({
 }).strict();
 
 // GET notification settings
-router.get("/settings", async (_req, res) => {
+router.get("/settings", mayRead, async (_req, res) => {
   try {
     let settings = await NotificationSettings.findOne();
 
@@ -82,7 +97,7 @@ router.get("/settings", async (_req, res) => {
 });
 
 // UPDATE notification settings
-router.put("/settings", async (req, res) => {
+router.put("/settings", mayConfigure, async (req, res) => {
   try {
     const validation = settingsSchema.safeParse(req.body);
 
@@ -116,6 +131,13 @@ router.put("/settings", async (req, res) => {
     }
 
     await settings.save();
+    await recordAudit(currentAdmin(res), {
+      action: "notifications.settings_changed",
+      metadata: {
+        fields: Object.keys(generalUpdates), events,
+        emailEnabled: settings.emailEnabled, whatsappEnabled: settings.whatsappEnabled,
+      },
+    });
 
     res.json({
       success: true,
@@ -132,7 +154,7 @@ router.put("/settings", async (req, res) => {
 });
 
 // GET notification logs
-router.get("/logs", async (_req, res) => {
+router.get("/logs", mayRead, async (_req, res) => {
   try {
     const logs = await NotificationLog.find()
       .sort({ createdAt: -1 })
@@ -148,119 +170,7 @@ router.get("/logs", async (_req, res) => {
   }
 });
 
-async function seedAutomations() {
-  const defaults = [
-    {
-      key: "registration_confirmation",
-      name: "Registration confirmation",
-      description: "Email sent immediately after a registration is created.",
-      trigger: "registration.created",
-      studentStage: "Registration Completed",
-      channel: "email",
-      templateName: "Registration Confirmed - Star Steps",
-      templateLanguage: "en",
-      variableMappings: [
-        { name: "studentName", source: "registration.studentName" },
-        { name: "studentId", source: "registration.studentId" },
-        { name: "seminarSlot", source: "registration.seminarSlot" },
-      ],
-      initialDelaySeconds: 0,
-      repeatFrequencySeconds: 0,
-      maxAttempts: 1,
-      retryIntervalSeconds: 0,
-      active: true,
-      stopConditions: ["registration.cancelled", "student.archived"],
-    },
-    {
-      key: "payment_reminder",
-      name: "Payment reminder",
-      description: "Meta WhatsApp reminder with a single-use payment resume link.",
-      trigger: "payment.created",
-      studentStage: "Payment Pending",
-      channel: "whatsapp",
-      templateName: "starsteps_payment_reminder_2",
-      templateLanguage: "en",
-      variableMappings: [
-        { name: "studentName", source: "registration.studentName" },
-        { name: "paymentResumeUrl", source: "payment.secureResumeUrl" },
-      ],
-      initialDelaySeconds: 300,
-      repeatFrequencySeconds: 21600,
-      maxAttempts: 5,
-      retryIntervalSeconds: 300,
-      active: true,
-      stopConditions: ["payment.paid", "registration.cancelled", "student.archived", "payment.replaced"],
-    },
-    {
-      key: "payment_success_receipt",
-      name: "Payment success receipt",
-      description: "Email and WhatsApp receipt delivery after payment verification.",
-      trigger: "payment.paid",
-      studentStage: "Payment Successful",
-      channel: "whatsapp",
-      templateName: "starsteps_payment_success",
-      templateLanguage: "en",
-      variableMappings: [
-        { name: "studentName", source: "registration.studentName" },
-        { name: "seminarName", source: "registration.seminarName" },
-      ],
-      initialDelaySeconds: 0,
-      repeatFrequencySeconds: 0,
-      maxAttempts: 1,
-      retryIntervalSeconds: 300,
-      active: true,
-      stopConditions: ["receipt.sent"],
-    },
-  ];
-
-  for (const automation of defaults) {
-    await Automation.updateOne(
-      { key: automation.key },
-      { $setOnInsert: automation },
-      { upsert: true }
-    );
-  }
-
-  // Migrate only the previous built-in defaults.
-  // Preserve administrator-customized timing values.
-  await Automation.updateOne(
-    {
-      key: "payment_reminder",
-      initialDelaySeconds: 120,
-      repeatFrequencySeconds: 10800,
-    },
-    {
-      $set: {
-        initialDelaySeconds: 300,
-        repeatFrequencySeconds: 21600,
-      },
-    }
-  );
-
-  // Migrate the older one-hour repeat default as well.
-  await Automation.updateOne(
-    {
-      key: "payment_reminder",
-      initialDelaySeconds: 120,
-      repeatFrequencySeconds: 3600,
-    },
-    {
-      $set: {
-        initialDelaySeconds: 300,
-        repeatFrequencySeconds: 21600,
-      },
-    }
-  );
-
-  // Migrate only the previous unlimited built-in failure limit.
-  // Preserve administrator-customized values and active status.
-  await Automation.updateOne(
-    { key: "payment_reminder", maxAttempts: 0 },
-    { $set: { maxAttempts: 5 } }
-  );
-}
-
-router.get("/automations", async (_req, res) => {
+router.get("/automations", mayRead, async (_req, res) => {
   try {
     await seedAutomations();
     const automations = await Automation.find().sort({ key: 1 });
@@ -271,7 +181,7 @@ router.get("/automations", async (_req, res) => {
   }
 });
 
-router.post("/automations/:key/preview", async (req, res) => {
+router.post("/automations/:key/preview", mayConfigure, async (req, res) => {
   const validation = automationSchema.safeParse(req.body);
   if (!validation.success) {
     return res.status(400).json({
@@ -289,7 +199,7 @@ router.post("/automations/:key/preview", async (req, res) => {
   });
 });
 
-router.put("/automations/:key", async (req, res) => {
+router.put("/automations/:key", mayConfigure, async (req, res) => {
   try {
     await seedAutomations();
     const validation = automationSchema.safeParse(req.body);
@@ -298,6 +208,16 @@ router.put("/automations/:key", async (req, res) => {
         success: false,
         message: "Invalid automation settings",
         errors: validation.error.issues,
+      });
+    }
+
+    if (
+      req.params.key === "payment_reminder" &&
+      (validation.data.repeatFrequencySeconds ?? MIN_REMINDER_REPEAT_SECONDS) < MIN_REMINDER_REPEAT_SECONDS
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: `Payment reminders must be at least ${MIN_REMINDER_REPEAT_SECONDS} seconds apart`,
       });
     }
 
@@ -310,15 +230,18 @@ router.put("/automations/:key", async (req, res) => {
     Object.entries(validation.data).forEach(([key, value]) => {
       automation.set(key, value);
     });
-    automation.updatedBy = "admin";
+    automation.updatedBy = actorLabel(currentAdmin(res));
     await automation.save();
 
     await AutomationAudit.create({
       automationKey: automation.key,
       action: "update",
-      actor: "admin",
+      actor: actorLabel(currentAdmin(res)),
       before: before as unknown as Record<string, unknown>,
       after: automation.toObject() as unknown as Record<string, unknown>,
+    });
+    await recordAudit(currentAdmin(res), {
+      action: "automation.updated", targetType: "automation", targetId: automation.key, metadata: { fields: Object.keys(validation.data) },
     });
 
     res.json({ success: true, automation });
@@ -328,7 +251,7 @@ router.put("/automations/:key", async (req, res) => {
   }
 });
 
-router.post("/automations/:key/:action", async (req, res) => {
+router.post("/automations/:key/:action", mayConfigure, async (req, res) => {
   try {
     await seedAutomations();
     const action = req.params.action;
@@ -341,14 +264,17 @@ router.post("/automations/:key/:action", async (req, res) => {
     }
     const before = automation.toObject();
     automation.active = action === "resume";
-    automation.updatedBy = "admin";
+    automation.updatedBy = actorLabel(currentAdmin(res));
     await automation.save();
     await AutomationAudit.create({
       automationKey: automation.key,
       action: action as "pause" | "resume",
-      actor: "admin",
+      actor: actorLabel(currentAdmin(res)),
       before: before as unknown as Record<string, unknown>,
       after: automation.toObject() as unknown as Record<string, unknown>,
+    });
+    await recordAudit(currentAdmin(res), {
+      action: action === "resume" ? "automation.resumed" : "automation.paused", targetType: "automation", targetId: automation.key,
     });
     res.json({ success: true, automation });
   } catch (error) {
@@ -357,83 +283,114 @@ router.post("/automations/:key/:action", async (req, res) => {
   }
 });
 
-router.post("/automations/:key/send/:registrationId", async (req, res) => {
+const isId = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{24}$/i.test(value);
+
+/** Sends one message by hand. Returns why nothing was sent, or null. */
+const sendByHand = async (key: string, registration: IRegistration): Promise<string | null> => {
+  switch (key) {
+    case "registration_confirmation":
+      await resendRegistrationMessage("registration_email", registration);
+      return null;
+    case "registration_whatsapp":
+      if (isWhatsAppDryRun()) return "WhatsApp is in dry-run mode, so nothing was sent.";
+      await resendRegistrationMessage("registration_whatsapp", registration);
+      return null;
+    case "payment_reminder":
+      return sendPaymentReminderNow(registration._id as Types.ObjectId);
+    default:
+      return "Send receipts from the Payments tab. Other messages cannot be sent by hand.";
+  }
+};
+
+router.post("/automations/:key/send/:registrationId", maySend, async (req, res) => {
   try {
     await seedAutomations();
-    const automation = await Automation.findOne({ key: req.params.key });
-    if (!automation) {
+    const { key, registrationId } = req.params;
+    if (!isId(registrationId)) {
+      return res.status(400).json({ success: false, message: "Invalid registration ID" });
+    }
+    if (!(await Automation.exists({ key }))) {
       return res.status(404).json({ success: false, message: "Automation not found" });
     }
-    const registration = await Registration.findById(req.params.registrationId);
+    const registration = await Registration.findById(registrationId);
     if (!registration) {
       return res.status(404).json({ success: false, message: "Registration not found" });
     }
-
-    let whatsappRecipient = registration.phone;
-    let providerMessageId: string | undefined;
-
-    if (automation.channel === "email") {
-      await sendEmail({
-        to: registration.email,
-        subject: automation.templateName || "Star Steps Notification",
-        html: `<p>Hello ${registration.parentName || "Student"},</p><p>Student: ${registration.studentName}</p><p>Seminar: ${registration.seminarSlot}</p>`,
-      });
-    } else {
-      const whatsappResult = await sendMetaWhatsAppTemplate({
-        destination: registration.phone,
-        templateName: automation.templateName || "starsteps_payment_reminder_2",
-        languageCode: automation.templateLanguage || "en",
-        bodyParameters: [registration.studentName],
-      });
-      providerMessageId = whatsappResult.providerMessageId;
-      whatsappRecipient = whatsappResult.destination || registration.phone;
+    if (registration.status === "cancelled") {
+      return res.status(409).json({ success: false, message: "This registration has been cancelled" });
+    }
+    if (registration.status === "expired") {
+      return res.status(409).json({ success: false, message: "The seat of this registration was released" });
     }
 
-    await CommunicationLog.create({
-      automationKey: automation.key,
-      registrationId: registration._id,
-      studentName: registration.studentName,
-      recipient: automation.channel === "email" ? registration.email : whatsappRecipient,
-      channel: automation.channel,
-      templateName: automation.templateName,
-      status: automation.channel === "whatsapp" ? "submitted" : "sent",
-      providerMessageId: automation.channel === "whatsapp" ? providerMessageId : undefined,
-      attempt: 1,
-      manual: true,
-      actor: "admin",
-      message: "Manual resend completed",
-    });
-    // An admin may have deleted this registration while the message was sending.
-    await purgeArtifactsIfRegistrationDeleted(registration._id).catch((cleanupError) =>
-      console.error("Late manual-send log cleanup failed:", cleanupError)
-    );
+    const refusal = await sendByHand(key, registration);
+    if (refusal) return res.status(409).json({ success: false, message: refusal });
+
     await AutomationAudit.create({
-      automationKey: automation.key,
+      automationKey: key,
       action: "manual-send",
-      actor: "admin",
+      actor: actorLabel(currentAdmin(res)),
       after: { registrationId: String(registration._id) },
     });
-
-    res.json({ success: true, message: "Manual send completed" });
+    await recordAudit(currentAdmin(res), {
+      action: "message.sent_by_hand", targetType: "registration", targetId: registration._id, metadata: { automation: key },
+    });
+    return res.json({ success: true, message: "Manual send completed" });
   } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : "Manual send failed";
-    await CommunicationLog.create({
-      automationKey: req.params.key,
-      studentName: "Unknown",
-      recipient: "Unknown",
-      channel: "email",
-      templateName: req.params.key,
-      status: "failed",
-      attempt: 1,
-      manual: true,
-      actor: "admin",
-      error: errorMessage,
-    }).catch(() => undefined);
-    res.status(500).json({ success: false, message: errorMessage });
+    console.error("Manual send failed:", error);
+    return res.status(502).json({
+      success: false,
+      message: error instanceof Error ? error.message : "Manual send failed",
+    });
   }
 });
 
-router.get("/communication", async (req, res) => {
+// Messages that failed and were not delivered since
+router.get("/failed", maySend, async (_req, res) => {
+  try {
+    return res.json({
+      success: true,
+      automaticRetries: isNotificationRetryEnabled(),
+      ...(await listFailedNotifications()),
+    });
+  } catch (error) {
+    console.error("Load failed notifications error:", error);
+    return res.status(500).json({ success: false, message: "Unable to load failed messages" });
+  }
+});
+
+router.post("/failed/:id/retry", maySend, async (req, res) => {
+  try {
+    if (!isId(req.params.id)) return res.status(400).json({ success: false, message: "Invalid message ID" });
+    const result = await retryNotification(req.params.id);
+    if (!result) {
+      return res.status(404).json({ success: false, message: "This message has already been handled." });
+    }
+    if (result.status === "sent") return res.json({ success: true, message: "Message sent." });
+    return res.status(result.status === "closed" ? 409 : 502).json({
+      success: false,
+      message: `Message not sent: ${result.lastError || "unknown reason"}`,
+    });
+  } catch (error) {
+    console.error("Retry notification error:", error);
+    return res.status(500).json({ success: false, message: "Unable to send the message" });
+  }
+});
+
+router.post("/failed/:id/dismiss", maySend, async (req, res) => {
+  try {
+    if (!isId(req.params.id)) return res.status(400).json({ success: false, message: "Invalid message ID" });
+    if (!(await dismissNotification(req.params.id))) {
+      return res.status(404).json({ success: false, message: "This message has already been handled." });
+    }
+    return res.json({ success: true });
+  } catch (error) {
+    console.error("Dismiss notification error:", error);
+    return res.status(500).json({ success: false, message: "Unable to update the message" });
+  }
+});
+
+router.get("/communication", maySend, async (req, res) => {
   try {
     const channel = req.query.channel;
     const status = req.query.status;
@@ -448,7 +405,7 @@ router.get("/communication", async (req, res) => {
   }
 });
 
-router.get("/automations/:key/audit", async (req, res) => {
+router.get("/automations/:key/audit", mayRead, async (req, res) => {
   try {
     const audit = await AutomationAudit.find({ automationKey: req.params.key })
       .sort({ createdAt: -1 })

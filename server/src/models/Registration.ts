@@ -1,5 +1,8 @@
 import mongoose, { Schema, Document } from "mongoose";
 
+/** These registrations hold no seat. Expired ones can be taken up again. */
+export const SEATLESS_STATUSES = ["cancelled", "expired"];
+
 export interface IRegistration extends Document {
   studentName: string;
   studentId?: string;
@@ -7,6 +10,9 @@ export interface IRegistration extends Document {
   createdAt?: Date;
   updatedAt?: Date;
   student?: mongoose.Types.ObjectId;
+  /** Missing on registrations from before managed seminars. */
+  seminar?: mongoose.Types.ObjectId;
+  seminarStartsAt?: Date;
   parentName?: string;
   phone: string;
   email: string;
@@ -17,6 +23,18 @@ export interface IRegistration extends Document {
   seminarTime: string;
   seminarSlot: string;
   status: string;
+  /**
+   * End of the seat hold of an unpaid registration. Null once it is paid, and on
+   * registrations from before seat holds, which never expire by themselves.
+   */
+  holdExpiresAt?: Date | null;
+  /** Set when the hold was restarted by the first payment order. */
+  holdOrderAt?: Date | null;
+  /** When the expiry scheduler looks at the hold, and why it could not release it yet. */
+  holdCheckAt?: Date | null;
+  holdCheckAttempts?: number;
+  holdCheckNote?: string;
+  expiredAt?: Date | null;
   source: string;
   paymentOrderLockToken?: string;
   paymentOrderLockUntil?: Date | null;
@@ -42,6 +60,11 @@ const RegistrationSchema = new Schema<IRegistration>(
       ref: "Student",
       index: true,
     },
+    seminar: {
+      type: Schema.Types.ObjectId,
+      ref: "Seminar",
+    },
+    seminarStartsAt: Date,
     studentName: {
       type: String,
       required: true,
@@ -64,6 +87,7 @@ const RegistrationSchema = new Schema<IRegistration>(
     },
     age: Number,
     grade: String,
+    // The seminar details below are a copy, kept up to date by updateSeminar.
     seminarName: {
       type: String,
       required: true,
@@ -85,9 +109,15 @@ const RegistrationSchema = new Schema<IRegistration>(
     },
     status: {
       type: String,
-      enum: ["registered", "pending", "cancelled"],
+      enum: ["registered", "pending", "cancelled", "expired"],
       default: "registered",
     },
+    holdExpiresAt: { type: Date, default: null },
+    holdOrderAt: { type: Date, default: null },
+    holdCheckAt: { type: Date, default: null },
+    holdCheckAttempts: { type: Number, default: 0 },
+    holdCheckNote: { type: String, default: "" },
+    expiredAt: { type: Date, default: null },
     source: {
       type: String,
       default: "website",
@@ -102,6 +132,29 @@ const RegistrationSchema = new Schema<IRegistration>(
     },
   },
   { timestamps: true }
+);
+
+// Student portal sign-in and lists.
+RegistrationSchema.index({ email: 1 });
+
+// Counts the seats of a seminar.
+RegistrationSchema.index({ seminar: 1, status: 1 });
+
+// Finds seat holds that ended.
+RegistrationSchema.index(
+  { holdCheckAt: 1 },
+  { name: "seat_hold_check", partialFilterExpression: { holdCheckAt: { $gt: new Date(0) } } }
+);
+
+// One active registration per student and seminar. Registrations without a
+// managed seminar are left out, so existing records cannot conflict.
+RegistrationSchema.index(
+  { seminar: 1, student: 1 },
+  {
+    unique: true,
+    name: "unique_active_seminar_student",
+    partialFilterExpression: { seminar: { $exists: true }, status: "registered" },
+  }
 );
 
 export default mongoose.model<IRegistration>(

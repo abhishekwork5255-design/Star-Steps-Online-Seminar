@@ -12,19 +12,49 @@ import cookieParser from "cookie-parser";
 import helmet from "helmet";
 import { connectDB } from "./config/db.js";
 import registrationRoutes from "./routes/registration.routes.js";
+import seminarRoutes, { publicSeminarRouter } from "./routes/seminar.routes.js";
 import notificationRoutes from "./routes/notification.routes.js";
 import paymentRoutes from "./routes/payment.routes.js";
 import adminAuthRoutes from "./routes/adminAuth.routes.js";
+import adminAccountRoutes, { auditLogRouter } from "./routes/adminAccounts.routes.js";
+import adminAccessRoutes from "./routes/adminAccess.routes.js";
 import studentJourneyRoutes from "./routes/studentJourney.routes.js";
 import seminarPortalAuthRoutes from "./routes/seminarPortalAuth.routes.js";
 import seminarLiveRoutes from "./routes/seminarLive.routes.js";
 import seminarModerationRoutes from "./routes/seminarModeration.routes.js";
-import { startPaymentReminderScheduler } from "./services/notifications/payment-reminder.service.js";
-import CommunicationLog from "./models/CommunicationLog.js";
+import {
+  startPaymentReminderScheduler,
+  stopPaymentReminderScheduler,
+} from "./services/notifications/payment-reminder.service.js";
+import {
+  isReceiptRetryEnabled,
+  startReceiptRetryScheduler,
+  stopReceiptRetryScheduler,
+} from "./services/notifications/receipt-retry.service.js";
+import { recordWhatsAppStatuses } from "./services/notifications/whatsapp-status.service.js";
+import { seedAutomations } from "./services/notifications/automation-defaults.service.js";
+import {
+  isNotificationRetryEnabled,
+  notificationRetryScheduler,
+  stopSeminarNotices,
+} from "./services/notifications/notification-job.service.js";
+import {
+  isSeatExpiryEnabled,
+  startSeatExpiryScheduler,
+  stopSeatExpiryScheduler,
+} from "./services/seminars/seat-hold.service.js";
+import { checkEnvironment } from "./config/env.js";
+import { installSafeLogging } from "./utils/safeLogging.js";
 
 
 const app = express();
 const PORT = process.env.PORT || 5001;
+// Only programs on this server, such as Nginx, can connect.
+const HOST = "127.0.0.1";
+
+// Exactly one reverse proxy (Nginx) sits in front of the API. Rate limits need the
+// visitor address it forwards; addresses added by the client are ignored.
+app.set("trust proxy", 1);
 
 app.use(helmet());
 
@@ -46,6 +76,8 @@ app.use(cors({
 
 app.use(cookieParser());
 app.use(express.json({
+  // LiveKit sends its webhooks as application/webhook+json.
+  type: ["application/json", "application/webhook+json"],
   verify: (req: express.Request & { rawBody?: Buffer }, _res, buf) => {
     req.rawBody = Buffer.from(buf);
   },
@@ -64,6 +96,17 @@ app.get("/api/v1/health", (_req, res) => {
     status: "healthy",
     service: "Star Steps API",
   });
+});
+
+// Also covers the database, for monitoring. The answer above shows only that the process runs.
+app.get("/api/v1/health/ready", async (_req, res) => {
+  try {
+    if (mongoose.connection.readyState !== 1) throw new Error("not connected");
+    await mongoose.connection.db!.admin().command({ ping: 1 }, { timeoutMS: 3000 });
+    return res.json({ success: true, status: "ready" });
+  } catch {
+    return res.status(503).json({ success: false, status: "database unavailable" });
+  }
 });
 
 app.get("/api/v1/notifications/whatsapp/webhook", (req, res) => {
@@ -108,58 +151,45 @@ app.post("/api/v1/notifications/whatsapp/webhook", async (req, res) => {
     return res.sendStatus(401);
   }
 
-  const entries = Array.isArray(req.body?.entry) ? req.body.entry : [];
-
-  for (const entry of entries) {
-    const changes = Array.isArray(entry.changes) ? entry.changes : [];
-
-    for (const change of changes) {
-      const statuses = Array.isArray(change.value?.statuses)
-        ? change.value.statuses
-        : [];
-
-      for (const statusEvent of statuses) {
-        const providerMessageId = String(statusEvent.id || "");
-        if (!providerMessageId) continue;
-
-        let status: "sent" | "delivered" | "read" | "failed";
-
-        if (statusEvent.status === "sent") status = "sent";
-        else if (statusEvent.status === "delivered") status = "delivered";
-        else if (statusEvent.status === "read") status = "read";
-        else if (statusEvent.status === "failed") status = "failed";
-        else continue;
-
-        const error = statusEvent.errors?.[0];
-
-        await CommunicationLog.updateOne(
-          { providerMessageId },
-          {
-            $set: {
-              status,
-              ...(error
-                ? {
-                    error: `${error.code ? `Meta ${error.code}: ` : ""}${error.title || error.message || "WhatsApp delivery failed"}`,
-                  }
-                : {}),
-            },
-          }
-        );
-      }
-    }
-  }
+  // An error reaches the final handler, so Meta sends the event again.
+  await recordWhatsAppStatuses(req.body);
 
   return res.sendStatus(200);
 });
 
 app.use("/api/v1/registrations", registrationRoutes);
+app.use("/api/v1/seminars", publicSeminarRouter);
+app.use("/api/v1/admin/seminars", seminarRoutes);
 app.use("/api/v1/notifications", notificationRoutes);
 app.use("/api/v1/payments", paymentRoutes);
 app.use("/api/v1/admin/auth", adminAuthRoutes);
+app.use("/api/v1/admin/accounts", adminAccountRoutes);
+app.use("/api/v1/admin/audit-log", auditLogRouter);
+app.use("/api/v1/admin/access", adminAccessRoutes);
 app.use("/api/v1/admin/student-journey", studentJourneyRoutes);
 app.use("/api/v1/seminar-portal/auth", seminarPortalAuthRoutes);
 app.use("/api/v1/seminar-portal/live", seminarLiveRoutes);
 app.use("/api/v1/seminar-portal/live", seminarModerationRoutes);
+
+// Requests that cannot be read. The body may hold personal data, so it is not logged.
+app.use((error: { status?: number; type?: string }, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (res.headersSent) return next(error);
+  const status = error.status && error.status >= 400 && error.status < 500 ? error.status : 500;
+  if (status === 500) console.error("Unhandled request error:", error);
+  return res.status(status).json({
+    success: false,
+    message: status === 413 ? "The request is too large." : status < 500 ? "The request could not be read." : "Internal server error",
+  });
+});
+
+/** Unique indexes prevent duplicates, so a failed build must not go unnoticed. */
+const reportIndexFailures = async () => {
+  for (const model of Object.values(mongoose.models)) {
+    await model.init().catch((error) =>
+      console.error(`Index build failed for ${model.modelName}:`, error instanceof Error ? error.message : error)
+    );
+  }
+};
 
 let httpServer: ReturnType<typeof app.listen> | null = null;
 let shutdownPromise: Promise<void> | null = null;
@@ -170,8 +200,15 @@ const shutdown = (signal: string): Promise<void> => {
   console.log(`${signal} received. Starting graceful shutdown...`);
 
   shutdownPromise = (async () => {
-    // Keep HTTP alive while an in-flight worker task finishes.
-    await stopRazorpayWebhookWorker();
+    // Keep HTTP and MongoDB alive while in-flight background work finishes.
+    await Promise.all([
+      stopPaymentReminderScheduler(),
+      stopReceiptRetryScheduler(),
+      notificationRetryScheduler.stop(),
+      stopSeminarNotices(),
+      stopSeatExpiryScheduler(),
+      stopRazorpayWebhookWorker(),
+    ]);
 
     if (httpServer) {
       await new Promise<void>((resolve, reject) => {
@@ -193,14 +230,27 @@ const shutdown = (signal: string): Promise<void> => {
   return shutdownPromise;
 };
 
-const startServer = async () => {
-  await connectDB();
+/** Resolves once connections are accepted. Express also calls back when listening fails. */
+const listen = () =>
+  new Promise<ReturnType<typeof app.listen>>((resolve, reject) => {
+    const server = app.listen(Number(PORT), HOST, (error?: Error) => {
+      if (error) reject(error);
+      else resolve(server);
+    });
+  });
 
-  if (process.env.ENABLE_PAYMENT_REMINDER_SCHEDULER === "true") {
-    startPaymentReminderScheduler();
-  } else {
-    console.log("Payment reminder scheduler disabled.");
+const startServer = async () => {
+  installSafeLogging();
+
+  const { errors, warnings } = checkEnvironment();
+  for (const warning of warnings) console.warn(`Configuration: ${warning}.`);
+  if (errors.length) {
+    for (const error of errors) console.error(`Configuration error: ${error}.`);
+    console.error("API failed to start: correct the settings above.");
+    process.exit(1);
   }
+
+  await connectDB();
 
   process.once("SIGTERM", () => {
     void shutdown("SIGTERM");
@@ -210,15 +260,66 @@ const startServer = async () => {
     void shutdown("SIGINT");
   });
 
-  httpServer = app.listen(PORT, () => {
-    console.log(`Star Steps API running on http://localhost:${PORT}`);
-
-    if (process.env.ENABLE_RAZORPAY_WEBHOOK_WORKER !== "false") {
-      startRazorpayWebhookWorker(Number(PORT));
+  try {
+    httpServer = await listen();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EADDRINUSE") {
+      console.error(
+        `API failed to start: ${HOST}:${PORT} is already in use. Stop the other program or change PORT.`
+      );
     } else {
-      console.log("Razorpay webhook recovery worker disabled.");
+      console.error(`API failed to start on ${HOST}:${PORT}:`, error);
     }
-  });
+
+    await mongoose.disconnect().catch((disconnectError) => {
+      console.error("Unable to close MongoDB:", disconnectError);
+    });
+    process.exit(1);
+  }
+
+  // A stop signal arrived while the port was being opened.
+  if (shutdownPromise) {
+    httpServer.close();
+    return;
+  }
+
+  console.log(`Star Steps API running on http://${HOST}:${PORT}`);
+
+  void reportIndexFailures();
+  await seedAutomations().catch((error) => console.error("Preparing automations failed:", error));
+  // A stop signal may have arrived meanwhile.
+  if (shutdownPromise) return;
+
+  // Background jobs start only after the API accepts connections.
+  if (process.env.ENABLE_PAYMENT_REMINDER_SCHEDULER === "true") {
+    startPaymentReminderScheduler();
+  } else {
+    console.log("Payment reminder scheduler disabled.");
+  }
+
+  if (isReceiptRetryEnabled()) {
+    startReceiptRetryScheduler();
+  } else {
+    console.log("Receipt retry scheduler disabled.");
+  }
+
+  if (isNotificationRetryEnabled()) {
+    notificationRetryScheduler.start();
+  } else {
+    console.log("Notification retry scheduler disabled.");
+  }
+
+  if (isSeatExpiryEnabled()) {
+    startSeatExpiryScheduler();
+  } else {
+    console.log("Seat expiry scheduler disabled.");
+  }
+
+  if (process.env.ENABLE_RAZORPAY_WEBHOOK_WORKER !== "false") {
+    startRazorpayWebhookWorker(Number(PORT));
+  } else {
+    console.log("Razorpay webhook recovery worker disabled.");
+  }
 };
 
 export { app, startServer };

@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { after, before, test } from "node:test";
+import { after, before, mock, test } from "node:test";
 import { once } from "node:events";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import dotenv from "dotenv";
 import mongoose, { Types } from "mongoose";
 import jwt from "jsonwebtoken";
-import { AccessToken, authorizeHeader } from "livekit-server-sdk";
+import { AccessToken, RoomServiceClient } from "livekit-server-sdk";
 
 import Registration from "../models/Registration.js";
 import Payment from "../models/Payment.js";
@@ -16,7 +16,7 @@ import SeminarAttendance from "../models/SeminarAttendance.js";
 import {
   SEMINAR_STUDENT_COOKIE,
 } from "../middleware/seminarPortalAuth.middleware.js";
-import { ADMIN_COOKIE } from "../middleware/adminAuth.middleware.js";
+import { createAdminCookie, removeTestAdmins } from "../test-utils/adminCookie.js";
 
 dotenv.config();
 process.env.NODE_ENV = "test";
@@ -71,11 +71,9 @@ function studentCookie(email: string) {
   );
 }
 
+let adminSessionCookie = "";
 function adminCookie() {
-  return cookie(
-    ADMIN_COOKIE,
-    jwt.sign({ role: "admin" }, adminSecret, { expiresIn: "5m" })
-  );
+  return adminSessionCookie;
 }
 
 async function createRegistration(email: string, testSlot: ReturnType<typeof makeSlot>) {
@@ -138,9 +136,12 @@ async function postStudentToken(
 before(async () => {
   await mongoose.connect(uri, { serverSelectionTimeoutMS: 10000 });
   await mongoose.connection.db!.admin().command({ ping: 1 });
+  // Duplicate webhooks are detected by a unique index, which a new database builds first.
+  await SeminarAttendance.init();
 
   console.log(`LiveKit authorization tests using isolated database: ${databaseName}`);
 
+  adminSessionCookie = await createAdminCookie();
   const { app } = await import("../server.js");
   server = app.listen(0);
   await once(server, "listening");
@@ -150,6 +151,7 @@ before(async () => {
 });
 
 after(async () => {
+  await removeTestAdmins();
   if (sessionIds.length) {
     await SeminarAttendance.deleteMany({ sessionId: { $in: sessionIds } });
     await SeminarSession.deleteMany({ _id: { $in: sessionIds } });
@@ -200,7 +202,7 @@ test("admin can create a session for an existing registered slot", async () => {
     method: "POST",
     headers: {
       "content-type": "application/json",
-      cookie: adminCookie(),
+      cookie: adminCookie(), origin: "http://localhost:5173",
     },
     body: JSON.stringify(testSlot),
   });
@@ -370,19 +372,25 @@ function makeAttendanceEvent(
   };
 }
 
-async function postSignedAttendanceWebhook(event: Record<string, unknown>, valid = true) {
-  const body = JSON.stringify(event);
-  const token = new AccessToken("test-api-key", "test-api-secret", { ttl: "5m" });
+async function signWebhook(body: string, secret = "test-api-secret") {
+  const token = new AccessToken("test-api-key", secret, { ttl: "5m" });
   token.sha256 = createHash("sha256").update(body).digest("base64");
-  const signedToken = await token.toJwt();
+  return token.toJwt();
+}
 
+function postWebhook(body: string, headers: Record<string, string>) {
   return fetch(`${baseUrl}/api/v1/seminar-portal/live/webhook`, {
     method: "POST",
-    headers: {
-      "content-type": "application/json",
-      [authorizeHeader]: valid ? signedToken : "invalid.signature.token",
-    },
+    // The content type LiveKit really sends.
+    headers: { "content-type": "application/webhook+json", ...headers },
     body,
+  });
+}
+
+async function postSignedAttendanceWebhook(event: Record<string, unknown>, valid = true) {
+  const body = JSON.stringify(event);
+  return postWebhook(body, {
+    authorization: valid ? await signWebhook(body) : "invalid.signature.token",
   });
 }
 
@@ -393,6 +401,49 @@ test("rejects an invalid LiveKit webhook signature", async () => {
   }, false);
 
   assert.equal(response.status, 401);
+});
+
+test("accepts signed LiveKit webhooks in each supported content type", async () => {
+  const body = JSON.stringify({ event: "room_started", id: "content-type-test" });
+  const authorization = await signWebhook(body);
+
+  for (const contentType of [
+    "application/webhook+json",
+    "application/webhook+json; charset=utf-8",
+    "application/json",
+  ]) {
+    const response = await postWebhook(body, { authorization, "content-type": contentType });
+    assert.equal(response.status, 200, contentType);
+    assert.deepEqual(await response.json(), { success: true, ignored: true });
+  }
+});
+
+test("rejects unsigned, wrongly signed and altered LiveKit webhooks", async () => {
+  const body = JSON.stringify({ event: "room_started", id: "signature-test" });
+  const authorization = await signWebhook(body);
+
+  assert.equal((await postWebhook(body, {})).status, 401, "missing signature");
+  assert.equal(
+    (await postWebhook(body, { authorization: await signWebhook(body, "another-secret") })).status,
+    401,
+    "wrong secret",
+  );
+  assert.equal(
+    (await postWebhook(body.replace("room_started", "room_finished"), { authorization })).status,
+    401,
+    "altered body",
+  );
+});
+
+test("rejects empty, malformed and unsupported LiveKit webhook bodies", async () => {
+  const authorization = await signWebhook("");
+  assert.equal((await postWebhook("", { authorization })).status, 400, "empty");
+  assert.equal((await postWebhook("{not json", { authorization })).status, 400, "malformed");
+  assert.equal(
+    (await postWebhook("{}", { authorization, "content-type": "text/plain" })).status,
+    400,
+    "unsupported content type",
+  );
 });
 
 test("records a paid student's join, ignores duplicate delivery and records leave duration", async () => {
@@ -562,6 +613,47 @@ test("records delayed webhook events against their original seminar run", async 
   assert.ok(attendance);
   assert.equal(attendance.runId, oldRunId);
   assert.equal(attendance.runNumber, 1);
+});
+
+test("a leave event that arrives before its join records the visit once", async () => {
+  const slot = makeSlot();
+  const registration = await createRegistration(ownerEmail, slot);
+  await createPaidPayment(registration._id);
+  const session = await createSession("live", slot);
+  const runId = `early-leave-${new Types.ObjectId()}`;
+  await createWebhookRun(session._id, runId);
+  const joined = Date.now() - 90_000;
+  const id = String(new Types.ObjectId());
+  const leave = makeAttendanceEvent("participant_left", session, registration._id, runId, `leave-${id}`, joined + 60_000, joined);
+  const join = makeAttendanceEvent("participant_joined", session, registration._id, runId, `join-${id}`, joined);
+
+  for (const event of [leave, leave, join, join]) {
+    assert.equal((await postSignedAttendanceWebhook(event)).status, 200);
+  }
+  const visits = await SeminarAttendance.find({ sessionId: session._id }).lean();
+  assert.equal(visits.length, 1);
+  assert.equal(visits[0].status, "left");
+  assert.ok(Math.abs(visits[0].durationSeconds - 60) <= 1);
+});
+
+test("two simultaneous starts create one run", async () => {
+  const rooms = [
+    mock.method(RoomServiceClient.prototype, "listRooms", async () => []),
+    mock.method(RoomServiceClient.prototype, "createRoom", async () => ({}) as any),
+  ];
+  try {
+    const session = await createSession("scheduled", makeSlot());
+    const start = () => fetch(`${baseUrl}/api/v1/seminar-portal/live/admin/sessions/${session._id}/start`, {
+      method: "POST", headers: { cookie: adminCookie(), origin: "http://localhost:5173" },
+    });
+    const replies = await Promise.all([start(), start(), start()]);
+    assert.deepEqual(replies.map((reply) => reply.status), [200, 200, 200]);
+    const saved = await SeminarSession.findById(session._id);
+    assert.equal(saved?.runs.length, 1);
+    assert.equal(saved?.currentRunId, saved?.runs[0].runId);
+  } finally {
+    rooms.forEach((room) => room.mock.restore());
+  }
 });
 
 test("does not record attendance for an unpaid registration", async () => {

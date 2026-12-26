@@ -5,13 +5,17 @@ export interface IRazorpayWebhookEvent extends Document {
   event: string;
   paymentId: string;
   orderId: string;
-  status: "pending" | "processing" | "processed" | "failed";
+  refundId?: string;
+  status: "pending" | "processing" | "processed" | "failed" | "needs_review";
   attempts: number;
   receivedAt: Date;
   processedAt?: Date | null;
   leaseUntil?: Date | null;
   claimToken?: string;
   lastError?: string;
+  nextAttemptAt?: Date | null;
+  manualRetryCount?: number;
+  lastManualRetryAt?: Date | null;
 }
 
 const RazorpayWebhookEventSchema = new Schema<IRazorpayWebhookEvent>(
@@ -36,9 +40,13 @@ const RazorpayWebhookEventSchema = new Schema<IRazorpayWebhookEvent>(
       default: "",
       index: true,
     },
+    refundId: {
+      type: String,
+      default: "",
+    },
     status: {
       type: String,
-      enum: ["pending", "processing", "processed", "failed"],
+      enum: ["pending", "processing", "processed", "failed", "needs_review"],
       default: "pending",
       index: true,
     },
@@ -68,6 +76,20 @@ const RazorpayWebhookEventSchema = new Schema<IRazorpayWebhookEvent>(
       type: String,
       default: "",
     },
+    // Earliest time of the next automatic attempt. Null means at once.
+    nextAttemptAt: {
+      type: Date,
+      default: null,
+    },
+    manualRetryCount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    lastManualRetryAt: {
+      type: Date,
+      default: null,
+    },
   },
   { timestamps: true }
 );
@@ -75,6 +97,11 @@ const RazorpayWebhookEventSchema = new Schema<IRazorpayWebhookEvent>(
 RazorpayWebhookEventSchema.index(
   { status: 1, leaseUntil: 1 },
   { name: "razorpay_webhook_processing_lookup" }
+);
+
+RazorpayWebhookEventSchema.index(
+  { status: 1, nextAttemptAt: 1, receivedAt: 1 },
+  { name: "razorpay_webhook_due_lookup" }
 );
 
 export default mongoose.model<IRazorpayWebhookEvent>(

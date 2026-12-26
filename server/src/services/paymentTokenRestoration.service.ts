@@ -27,7 +27,7 @@ export const createPaymentTokenRestorationService = (
       {
         _id: paymentId,
         reminderTokenHash: "",
-        status: "created",
+        status: { $in: ["created", "failed"] },
         remindersStopped: { $ne: true },
       },
       {

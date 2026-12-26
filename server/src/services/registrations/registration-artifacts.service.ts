@@ -1,6 +1,7 @@
 import type mongoose from "mongoose";
 import AutomationRun from "../../models/AutomationRun.js";
 import CommunicationLog from "../../models/CommunicationLog.js";
+import NotificationJob from "../../models/NotificationJob.js";
 import NotificationLog from "../../models/NotificationLog.js";
 import Payment from "../../models/Payment.js";
 import Registration from "../../models/Registration.js";
@@ -24,6 +25,7 @@ export const purgeRegistrationArtifacts = async (
   const attendance = await SeminarAttendance.deleteMany(byRegistration, options);
   const notificationLogs = await NotificationLog.deleteMany(byRegistration, options);
   await AutomationRun.deleteMany(byRegistration, options);
+  await NotificationJob.deleteMany(byRegistration, options);
 
   // `paymentId: null` matches both a missing and an explicitly null field.
   const communicationLogs = await CommunicationLog.deleteMany(
