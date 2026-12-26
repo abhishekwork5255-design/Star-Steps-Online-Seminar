@@ -1,6 +1,6 @@
 # Deployment files
 
-Prepared and tested locally only. No VPS, domain, DNS record or certificate exists yet. These files contain no secrets and no certificates.
+For Ubuntu 26.04 LTS. Prepared and tested locally only: nothing has been run on the VPS, and no certificate exists yet. These files contain no secrets and no certificates.
 
 | File | Use |
 |---|---|

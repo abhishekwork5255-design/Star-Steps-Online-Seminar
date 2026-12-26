@@ -1,6 +1,6 @@
 # Nginx Configuration
 
-Configuration for `starsteps.in`. It contains no secrets. It was tested locally with Ubuntu 24.04's Nginx package (1.24.0) and with Nginx 1.30.9 in a container, but not on a real server: see the [validation report](HOSTINGER_NGINX_VALIDATION_REPORT.md). Always run `sudo nginx -t` before reloading.
+Configuration for `starsteps.in`. It contains no secrets. It was tested locally with Ubuntu 26.04's Nginx package (1.28.3), with Ubuntu 24.04's (1.24.0) and with Nginx 1.30.9 in a container, but not on a real server: see the [validation report](HOSTINGER_NGINX_VALIDATION_REPORT.md). Always run `sudo nginx -t` before reloading.
 
 ## Files
 
@@ -67,7 +67,7 @@ sudo rm /etc/nginx/sites-enabled/default       # removes only the link to Ubuntu
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
-DNS for all three names must already point to the VPS. Test with `--dry-run` added first, because Let's Encrypt limits failed attempts:
+DNS for all three names must already point to the VPS, without old `AAAA` records (section 5 of the deployment guide). Test with `--dry-run` added first, because Let's Encrypt limits failed attempts:
 
 ```bash
 sudo certbot certonly --webroot -w /var/www/letsencrypt --cert-name starsteps.in \
