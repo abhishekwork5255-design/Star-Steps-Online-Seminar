@@ -87,11 +87,11 @@ export default function AdminAccount({ request, me, onChanged }: { request: Admi
           <thead><tr><th>Browser</th><th>Address</th><th>Signed in</th><th>Last used</th><th>Action</th></tr></thead>
           <tbody>{sessions.map(session => (
             <tr key={session.id}>
-              <td className="ss-error-cell">{session.userAgent || "Unknown browser"}</td>
-              <td>{session.ip || "—"}</td>
-              <td>{formatDateTime(session.createdAt)}</td>
-              <td>{formatDateTime(session.lastUsedAt)}</td>
-              <td>{session.current ? <span className="ss-status">This browser</span> : <button className="ss-text-btn ss-live-danger" disabled={busy} onClick={() => void run(() => request(`/admin/auth/sessions/${session.id}`, { method: "DELETE" }), "The session was signed out.")}>Sign out</button>}</td>
+              <td data-label="Browser" className="ss-error-cell">{session.userAgent || "Unknown browser"}</td>
+              <td data-label="Address">{session.ip || "—"}</td>
+              <td data-label="Signed in">{formatDateTime(session.createdAt)}</td>
+              <td data-label="Last used">{formatDateTime(session.lastUsedAt)}</td>
+              <td data-label="Action">{session.current ? <span className="ss-status">This browser</span> : <button className="ss-text-btn ss-live-danger" disabled={busy} onClick={() => void run(() => request(`/admin/auth/sessions/${session.id}`, { method: "DELETE" }), "The session was signed out.")}>Sign out</button>}</td>
             </tr>
           ))}</tbody>
         </table></div>

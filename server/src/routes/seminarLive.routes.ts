@@ -10,6 +10,7 @@ import SeminarAttendance from "../models/SeminarAttendance.js";
 import RegistrationJourneyEvent from "../models/RegistrationJourneyEvent.js";
 import { purgeArtifactsIfRegistrationDeleted } from "../services/registrations/registration-artifacts.service.js";
 import { SeminarError, createSeminarSession, liveRoomRefusal } from "../services/seminars/seminar.service.js";
+import { listSessionOverview, listStudentSeminars } from "../services/seminars/session-overview.service.js";
 import { currentAdmin, requireAdminSession, requirePermission } from "../middleware/adminAuth.middleware.js";
 import { requireAllowedAdminOrigin } from "../middleware/adminOrigin.middleware.js";
 import { requireSeminarStudent } from "../middleware/seminarPortalAuth.middleware.js";
@@ -431,11 +432,7 @@ router.post("/webhook", async (req: Request & { rawBody?: Buffer }, res) => {
 // ADMIN: list sessions
 router.get("/admin/sessions", requireAdminSession, requirePermission("live"), async (_req, res) => {
   try {
-    const sessions = await SeminarSession.find()
-      .sort({ seminarDate: 1, seminarTime: 1 })
-      .lean();
-
-    return res.json({ success: true, sessions });
+    return res.json({ success: true, ...(await listSessionOverview()) });
   } catch (error) {
     console.error("Unable to list seminar sessions:", error);
     return res.status(500).json({
@@ -731,6 +728,17 @@ router.post("/admin/sessions/:sessionId/end", requireAdminSession, requirePermis
       success: false,
       message: "Unable to end the LiveKit room.",
     });
+  }
+});
+
+// STUDENT: every own registration with its seminar state. Joining still needs a room token.
+router.get("/student/seminars", requireSeminarStudent, async (_req, res) => {
+  try {
+    const email = String(res.locals.studentPortalEmail || "").trim().toLowerCase();
+    return res.json({ success: true, seminars: await listStudentSeminars(email) });
+  } catch (error) {
+    console.error("Unable to load the seminars of a student:", error);
+    return res.status(500).json({ success: false, message: "Unable to load your seminars." });
   }
 });
 

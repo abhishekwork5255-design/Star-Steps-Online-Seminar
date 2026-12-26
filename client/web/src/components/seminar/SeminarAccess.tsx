@@ -2,89 +2,21 @@ import { API_URL } from "../../apiUrl";
 import { useEffect, useState } from "react";
 import "./SeminarAccess.css";
 import StudentLiveRoom from "./StudentLiveRoom";
-
-
-interface SeminarRegistration {
-  registrationId: string;
-  studentId?: string;
-  studentName: string;
-  seminarName: string;
-  seminarDate: string;
-  seminarTime: string;
-  seminarSlot: string;
-}
-
-/** Without access: shown for information only. */
-interface OtherRegistration {
-  registrationId: string;
-  studentName: string;
-  seminarName: string;
-  seminarSlot: string;
-  status: "payment pending" | "cancelled" | "seat released" | "refunded";
-}
+import StudentSeminars from "./StudentSeminars";
+import type { StudentSeminar } from "../../seminarSessions";
 
 interface ApiResponse {
   success: boolean;
   message?: string;
 }
 
-interface SeminarAttendanceEntry {
-  runId: string;
-  runNumber: number;
-  joinedAt: string;
-  leftAt: string | null;
-  durationSeconds: number;
-  status: "joined" | "left";
-}
-
-interface LiveSeminarSession {
-  sessionId: string;
-  seminarName: string;
-  seminarDate: string;
-  seminarTime: string;
-  seminarSlot: string;
-  status: "scheduled" | "live" | "ended";
-  runs: Array<{
-    runId: string;
-    runNumber: number;
-    startedAt: string;
-    endedAt?: string;
-    status: "live" | "ended";
-  }>;
-  attendance: SeminarAttendanceEntry[];
-}
-
-function formatAttendanceDate(value: string | null) {
-  if (!value) return "Not recorded";
-  const date = new Date(value);
-  return Number.isNaN(date.getTime())
-    ? "Not recorded"
-    : date.toLocaleString();
-}
-
-function formatAttendanceDuration(seconds: number) {
-  const safeSeconds = Math.max(0, Math.floor(seconds || 0));
-  const hours = Math.floor(safeSeconds / 3600);
-  const minutes = Math.floor((safeSeconds % 3600) / 60);
-  const remainingSeconds = safeSeconds % 60;
-
-  if (hours > 0) return `${hours}h ${minutes}m`;
-  if (minutes > 0) return `${minutes}m ${remainingSeconds}s`;
-  return `${remainingSeconds}s`;
-}
-
 export default function SeminarAccess() {
   const [email, setEmail] = useState("");
   const [otp, setOtp] = useState("");
   const [stage, setStage] = useState<"email" | "otp" | "registrations">("email");
-  const [registrations, setRegistrations] = useState<SeminarRegistration[]>([]);
-  const [others, setOthers] = useState<OtherRegistration[]>([]);
-  const [selected, setSelected] = useState<string>("");
-  const [selectedRegistration, setSelectedRegistration] =
-    useState<SeminarRegistration | null>(null);
-  const [liveSessions, setLiveSessions] = useState<LiveSeminarSession[]>([]);
-  const [loadingSessions, setLoadingSessions] = useState(false);
-  const [joinedSession, setJoinedSession] = useState<LiveSeminarSession | null>(null);
+  const [seminars, setSeminars] = useState<StudentSeminar[]>([]);
+  const [loadingSeminars, setLoadingSeminars] = useState(false);
+  const [joined, setJoined] = useState<StudentSeminar | null>(null);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -108,56 +40,25 @@ export default function SeminarAccess() {
     return data as T;
   }
 
-  async function loadLiveSessions(registration: SeminarRegistration) {
-    setLoadingSessions(true);
-    setLiveSessions([]);
-
+  async function loadSeminars() {
+    setLoadingSeminars(true);
+    setError("");
     try {
-      const response = await fetch(
-        `${API_URL}/seminar-portal/live/student/sessions?registrationId=${encodeURIComponent(registration.registrationId)}`,
-        { credentials: "include" },
-      );
-
-      const data = await response.json().catch(() => ({}));
-
-      if (!response.ok) {
-        throw new Error(data.message || "Unable to load live seminars.");
+      const response = await fetch(`${API_URL}/seminar-portal/live/student/seminars`, {
+        credentials: "include",
+      });
+      if (response.status === 401) {
+        returnToStudentSignIn("Your student sign-in has expired. Please sign in again.");
+        return;
       }
-
-      const sessions = (data.sessions || []) as LiveSeminarSession[];
-
-      const matching = sessions.filter((session) =>
-        session.seminarName === registration.seminarName &&
-        session.seminarDate === registration.seminarDate &&
-        session.seminarTime === registration.seminarTime &&
-        session.seminarSlot === registration.seminarSlot
-      );
-
-      setLiveSessions(matching);
-      setMessage(
-        matching.some((session) => session.status === "live")
-          ? "Your seminar is live. You can join now."
-          : "Your registration is verified. Check the seminar status and attendance history below."
-      );
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.message || "Unable to load your seminars.");
+      setSeminars(data.seminars || []);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Unable to load live seminars."
-      );
+      setError(err instanceof Error ? err.message : "Unable to load your seminars.");
     } finally {
-      setLoadingSessions(false);
+      setLoadingSeminars(false);
     }
-  }
-
-  async function loadRegistrations() {
-    const result = await api<{
-      success: boolean;
-      registrations: SeminarRegistration[];
-      others?: OtherRegistration[];
-    }>("/registrations");
-
-    setRegistrations(result.registrations || []);
-    setOthers(result.others || []);
-    setStage("registrations");
   }
 
   useEffect(() => {
@@ -169,17 +70,8 @@ export default function SeminarAccess() {
         if (!active || !result.authenticated) return;
 
         setEmail(result.email);
-
-        const registrationResult = await api<{
-          success: boolean;
-          registrations: SeminarRegistration[];
-          others?: OtherRegistration[];
-        }>("/registrations");
-
-        if (!active) return;
-        setRegistrations(registrationResult.registrations || []);
-        setOthers(registrationResult.others || []);
         setStage("registrations");
+        await loadSeminars();
       } catch {
         // No active student session; show the email verification screen.
       }
@@ -188,6 +80,8 @@ export default function SeminarAccess() {
     return () => {
       active = false;
     };
+    // Runs once, when the page opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   async function requestOtp(event: React.FormEvent) {
@@ -225,7 +119,8 @@ export default function SeminarAccess() {
         otp,
       });
 
-      await loadRegistrations();
+      setStage("registrations");
+      await loadSeminars();
     } catch (err) {
       setError(err instanceof Error ? err.message : "OTP verification failed.");
     } finally {
@@ -239,9 +134,7 @@ export default function SeminarAccess() {
       await api<ApiResponse>("/logout", "POST");
       setEmail("");
       setOtp("");
-      setRegistrations([]);
-      setOthers([]);
-      setSelected("");
+      setSeminars([]);
       setStage("email");
       setMessage("You have been signed out.");
       setError("");
@@ -252,65 +145,62 @@ export default function SeminarAccess() {
     }
   }
 
-  async function continueToSeminar() {
-    if (!selected || loading) return;
-
+  async function joinSeminar(seminar: StudentSeminar) {
+    if (loading || !seminar.sessionId) return;
     setError("");
     setMessage("");
-    setLiveSessions([]);
     setLoading(true);
-
     try {
-      await api<ApiResponse>(
-        "/select-registration",
-        "POST",
-        { registrationId: selected }
-      );
-
-      const registration = registrations.find(
-        (item) => item.registrationId === selected
-      );
-
-      if (!registration) {
-        throw new Error("Selected registration could not be found.");
-      }
-
-      setSelectedRegistration(registration);
-      await loadLiveSessions(registration);
+      // The server confirms the registration here, and again before it opens the room.
+      await api<ApiResponse>("/select-registration", "POST", { registrationId: seminar.registrationId });
+      setJoined(seminar);
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Unable to verify this registration."
-      );
+      await loadSeminars();
+      setError(err instanceof Error ? err.message : "Unable to verify this registration.");
     } finally {
       setLoading(false);
     }
   }
 
-  function returnToStudentSignIn() {
-    setJoinedSession(null);
+  function returnToStudentSignIn(reason: string) {
+    setJoined(null);
     setStage("email");
     setOtp("");
-    setRegistrations([]);
-    setOthers([]);
-    setSelected("");
-    setSelectedRegistration(null);
+    setSeminars([]);
     setMessage("");
-    setError("Your student sign-in has expired. Sign in again to rejoin the seminar.");
+    setError(reason);
   }
 
-  if (joinedSession && selectedRegistration) {
+  if (joined?.sessionId) {
     return (
       <StudentLiveRoom
-        session={joinedSession}
-        registration={selectedRegistration}
+        session={{ ...joined, sessionId: joined.sessionId }}
+        registration={joined}
         apiUrl={API_URL}
-        onLeave={() => setJoinedSession(null)}
-        onAuthenticationRequired={returnToStudentSignIn}
+        onLeave={() => {
+          setJoined(null);
+          void loadSeminars();
+        }}
+        onAuthenticationRequired={() =>
+          returnToStudentSignIn("Your student sign-in has expired. Sign in again to rejoin the seminar.")
+        }
       />
     );
   }
+
+  const feedback = (
+    <>
+      {message && <div className="seminar-message" role="status">{message}</div>}
+      {error && <div className="seminar-error" role="alert">{error}</div>}
+    </>
+  );
+
+  const help = (
+    <div className="seminar-card-footer">
+      <span>Need help?</span>
+      <a href="mailto:starsteps.in@gmail.com">Contact Star Steps</a>
+    </div>
+  );
 
   return (
     <main className="seminar-access-page">
@@ -322,6 +212,44 @@ export default function SeminarAccess() {
         <span className="seminar-header-label">LIVE SEMINAR PORTAL</span>
       </header>
 
+      {stage === "registrations" ? (
+        <div className="seminar-access-content signed-in">
+          <div className="seminar-dashboard-heading">
+            <div>
+              <h1>Your seminars</h1>
+              <p>Signed in as <strong>{email}</strong></p>
+            </div>
+            <div className="seminar-dashboard-actions">
+              <button
+                type="button"
+                className="seminar-refresh-button"
+                onClick={() => void loadSeminars()}
+                disabled={loadingSeminars}
+              >
+                {loadingSeminars ? "Refreshing..." : "Refresh"}
+              </button>
+              <button type="button" className="seminar-refresh-button" onClick={logout} disabled={loading}>
+                Sign out
+              </button>
+            </div>
+          </div>
+
+          {(message || error) && <div>{feedback}</div>}
+
+          {seminars.length > 0 ? (
+            <StudentSeminars seminars={seminars} busy={loading} onJoin={(item) => void joinSeminar(item)} />
+          ) : loadingSeminars ? (
+            <div className="seminar-empty">Loading your seminars and attendance...</div>
+          ) : !error && (
+            <div className="seminar-empty">
+              No seminar registrations were found for this email.
+              Please contact Star Steps if you believe this is incorrect.
+            </div>
+          )}
+
+          {help}
+        </div>
+      ) : (
       <section className="seminar-access-content">
         <div className="seminar-access-intro">
           <span className="seminar-eyebrow">WELCOME TO STAR STEPS</span>
@@ -355,7 +283,7 @@ export default function SeminarAccess() {
                   onChange={(event) => setEmail(event.target.value)}
                   placeholder="student@example.com"
                 />
-                <button disabled={loading} type="submit">
+                <button className="seminar-primary-button" disabled={loading} type="submit">
                   {loading ? "Sending..." : "Send verification code"}
                 </button>
               </form>
@@ -387,7 +315,7 @@ export default function SeminarAccess() {
                   placeholder="000000"
                   className="seminar-otp-input"
                 />
-                <button disabled={loading || otp.length !== 6} type="submit">
+                <button className="seminar-primary-button" disabled={loading || otp.length !== 6} type="submit">
                   {loading ? "Verifying..." : "Verify and continue"}
                 </button>
               </form>
@@ -407,195 +335,11 @@ export default function SeminarAccess() {
             </>
           )}
 
-          {stage === "registrations" && (
-            <>
-              <div className="seminar-card-icon">✓</div>
-              <h2>Your registrations</h2>
-              <p>
-                Signed in as <strong>{email}</strong>. Select your eligible
-                seminar registration.
-              </p>
-
-              {registrations.length === 0 ? (
-                <div className="seminar-empty">
-                  No paid seminar registrations were found for this email.
-                  Please contact Star Steps if you believe this is incorrect.
-                </div>
-              ) : (
-                <div className="seminar-registration-list">
-                  {registrations.map((registration) => (
-                    <button
-                      type="button"
-                      key={registration.registrationId}
-                      className={`seminar-registration-option ${
-                        selected === registration.registrationId
-                          ? "selected"
-                          : ""
-                      }`}
-                      onClick={() => setSelected(registration.registrationId)}
-                    >
-                      <span className="seminar-option-check">
-                        {selected === registration.registrationId ? "✓" : ""}
-                      </span>
-                      <span>
-                        <strong>{registration.studentName}</strong>
-                        <small>{registration.studentId || "Student"}</small>
-                        <small>{registration.seminarName}</small>
-                        <small>
-                          {registration.seminarDate} · {registration.seminarTime}
-                        </small>
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {others.length > 0 && (
-                <div className="seminar-empty">
-                  {others.map((item) => (
-                    <div key={item.registrationId}>
-                      <strong>{item.seminarName}</strong> · {item.seminarSlot} · {item.studentName}:{" "}
-                      {item.status === "cancelled"
-                        ? "cancelled. Please contact Star Steps if you have paid."
-                        : item.status === "refunded"
-                        ? "your payment was refunded, so live access has ended. Please contact Star Steps if this is not right."
-                        : item.status === "seat released"
-                        ? "your seat was released. If you have not paid, register again with the same name and email. If you have paid, please contact Star Steps."
-                        : "payment pending. Register again with the same name and email to pay."}
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              <button
-                type="button"
-                disabled={!selected || loading}
-                onClick={continueToSeminar}
-              >
-                {loading ? "Verifying registration..." : "Continue to seminar"}
-              </button>
-
-              {selectedRegistration && (
-                <section className="seminar-live-sessions">
-                  <div className="seminar-session-heading">
-                    <h3>My seminar and attendance</h3>
-                    <button
-                      type="button"
-                      className="seminar-refresh-button"
-                      onClick={() => loadLiveSessions(selectedRegistration)}
-                      disabled={loadingSessions}
-                    >
-                      {loadingSessions ? "Refreshing..." : "Refresh"}
-                    </button>
-                  </div>
-
-                  {loadingSessions ? (
-                    <div className="seminar-empty">
-                      Loading your seminar and attendance...
-                    </div>
-                  ) : liveSessions.length === 0 ? (
-                    <div className="seminar-empty">
-                      No seminar session has been scheduled for this registration yet.
-                    </div>
-                  ) : (
-                    liveSessions.map((session) => (
-                      <article
-                        className="seminar-live-session-card"
-                        key={session.sessionId}
-                      >
-                        <span className={`seminar-session-status seminar-status-${session.status}`}>
-                          {session.status === "live"
-                            ? "LIVE NOW"
-                            : session.status === "scheduled"
-                              ? "SCHEDULED"
-                              : "ENDED"}
-                        </span>
-
-                        <strong>{session.seminarName}</strong>
-                        <small>
-                          {session.seminarDate} · {session.seminarTime}
-                        </small>
-                        <small>{session.seminarSlot}</small>
-
-                        <p>Your paid registration has been verified.</p>
-
-                        {session.status === "live" && (
-                          <button
-                            type="button"
-                            onClick={() => setJoinedSession(session)}
-                          >
-                            Join Seminar
-                          </button>
-                        )}
-
-                        {session.status === "scheduled" && (
-                          <p className="seminar-status-note">
-                            The host has not started this seminar yet. Refresh this page when the seminar begins.
-                          </p>
-                        )}
-
-                        {session.status === "ended" && (
-                          <p className="seminar-status-note">
-                            This seminar run has ended. Your attendance history is shown below.
-                          </p>
-                        )}
-
-                        <div className="seminar-attendance-history">
-                          <h4>Attendance history</h4>
-
-                          {session.attendance.length === 0 ? (
-                            <p className="seminar-no-attendance">
-                              {session.status === "ended"
-                                ? "No attendance was recorded for this seminar."
-                                : "Your attendance will appear here after you join."}
-                            </p>
-                          ) : (
-                            session.attendance.map((entry, index) => (
-                              <div
-                                className="seminar-attendance-entry"
-                                key={`${entry.runId}-${entry.joinedAt}-${index}`}
-                              >
-                                <strong>Run {entry.runNumber} · Attempt {index + 1}</strong>
-                                <small>Joined: {formatAttendanceDate(entry.joinedAt)}</small>
-                                <small>Left: {formatAttendanceDate(entry.leftAt)}</small>
-                                <small>
-                                  Duration: {formatAttendanceDuration(entry.durationSeconds)}
-                                </small>
-                                <span>
-                                  {entry.status === "left"
-                                    ? "Attendance completed"
-                                    : "Attendance active / awaiting leave event"}
-                                </span>
-                              </div>
-                            ))
-                          )}
-                        </div>
-                      </article>
-                    ))
-                  )}
-                </section>
-              )}
-
-              <button
-                type="button"
-                className="seminar-back-button"
-                onClick={logout}
-                disabled={loading}
-              >
-                Sign out
-              </button>
-            </>
-          )}
-
-          {message && <div className="seminar-message">{message}</div>}
-          {error && <div className="seminar-error">{error}</div>}
-
-          <div className="seminar-card-footer">
-            <span>Need help?</span>
-            <a href="mailto:starsteps.in@gmail.com">Contact Star Steps</a>
-          </div>
+          {feedback}
+          {help}
         </section>
       </section>
+      )}
 
       <footer className="seminar-access-footer">
         © {new Date().getFullYear()} Star Steps. All rights reserved.
