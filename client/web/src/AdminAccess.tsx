@@ -18,10 +18,10 @@ const accessLabels: Record<string, string> = { paid: "Open (another payment)", g
 const refundLabels: Record<string, string> = { pending: "Refund pending", partial: "Partly refunded", refunded: "Refunded", failed: "Refund failed" };
 
 function StudentCell({ student }: { student: Student | null }) {
-  return student ? <td><b>{student.studentName}</b><small>{student.email}</small></td> : <td><b>Deleted registration</b></td>;
+  return student ? <td data-label="Student"><b>{student.studentName}</b><small>{student.email}</small></td> : <td data-label="Student"><b>Deleted registration</b></td>;
 }
 function SeminarCell({ student }: { student: Student | null }) {
-  return <td>{student?.seminarName || "—"}<small>{student?.seminarSlot}</small></td>;
+  return <td data-label="Seminar">{student?.seminarName || "—"}<small>{student?.seminarSlot}</small></td>;
 }
 
 /** Seat holds, late payments, refunds and manual live access. */
@@ -100,7 +100,7 @@ export default function AdminAccess({ request, me }: { request: AdminRequest; me
         <p className="ss-help">{seatExpiry.openHolds} unpaid seat{seatExpiry.openHolds === 1 ? "" : "s"} held, {seatExpiry.endedHolds} of them past their time · {seatExpiry.expiredTotal} released so far. Lists show at most 100 entries.</p>
         {data.holds.length > 0 && <div className="ss-table-wrap"><table className="ss-table">
           <thead><tr><th>Student</th><th>Seminar</th><th>Held until</th><th>Note</th></tr></thead>
-          <tbody>{data.holds.map(item => <tr key={item._id}><StudentCell student={item}/><SeminarCell student={item}/><td>{formatDateTime(item.holdExpiresAt)}</td><td className="ss-error-cell">{item.holdCheckNote || "—"}</td></tr>)}</tbody>
+          <tbody>{data.holds.map(item => <tr key={item._id}><StudentCell student={item}/><SeminarCell student={item}/><td data-label="Held until">{formatDateTime(item.holdExpiresAt)}</td><td data-label="Note" className="ss-error-cell">{item.holdCheckNote || "—"}</td></tr>)}</tbody>
         </table></div>}
       </section>
 
@@ -109,7 +109,7 @@ export default function AdminAccess({ request, me }: { request: AdminRequest; me
           <div className="ss-panel-head"><div><h2>Released seats</h2><p>These registrations are kept. A student who returns and pays gets a seat while one is free.</p></div></div>
           <div className="ss-table-wrap"><table className="ss-table">
             <thead><tr><th>Student</th><th>Seminar</th><th>Released</th></tr></thead>
-            <tbody>{data.expired.map(item => <tr key={item._id}><StudentCell student={item}/><SeminarCell student={item}/><td>{formatDateTime(item.expiredAt)}</td></tr>)}</tbody>
+            <tbody>{data.expired.map(item => <tr key={item._id}><StudentCell student={item}/><SeminarCell student={item}/><td data-label="Released">{formatDateTime(item.expiredAt)}</td></tr>)}</tbody>
           </table></div>
         </section>
       )}
@@ -124,10 +124,10 @@ export default function AdminAccess({ request, me }: { request: AdminRequest; me
               return (
                 <tr key={item._id}>
                   <StudentCell student={student}/><SeminarCell student={student}/>
-                  <td>{item.currency} {item.amount}<small>{item.razorpayPaymentId}</small></td>
-                  <td><span className={`ss-status ${item.refundStatus === "refunded" ? "cancelled" : "pending"}`}>{refundLabels[item.refundStatus] ?? item.refundStatus}</span><small>{item.refundedAmount ? `${item.currency} ${item.refundedAmount}` : ""} {item.refundedAt && formatDateTime(item.refundedAt)}</small></td>
-                  <td>{student?.status !== "registered" ? "None" : accessLabels[item.access ?? "unpaid"]}</td>
-                  <td>{student && <div className="ss-live-actions">
+                  <td data-label="Payment">{item.currency} {item.amount}<small>{item.razorpayPaymentId}</small></td>
+                  <td data-label="Refund"><span className={`ss-status ${item.refundStatus === "refunded" ? "cancelled" : "pending"}`}>{refundLabels[item.refundStatus] ?? item.refundStatus}</span><small>{item.refundedAmount ? `${item.currency} ${item.refundedAmount}` : ""} {item.refundedAt && formatDateTime(item.refundedAt)}</small></td>
+                  <td data-label="Live access">{student?.status !== "registered" ? "None" : accessLabels[item.access ?? "unpaid"]}</td>
+                  <td data-label="Action">{student && <div className="ss-live-actions">
                     {(mayHandlePayments || mayGrant) && <button className="ss-text-btn" disabled={Boolean(busyId)} onClick={() => void run(item._id, async () => { await post(`/admin/access/registrations/${student._id}/check-refund`); return "Refund status updated from Razorpay."; })}>{busyId === item._id ? "Checking…" : "Check again"}</button>}
                     {mayGrant && student.status === "registered" && item.access === "refunded" && <button className="ss-text-btn" disabled={Boolean(busyId)} onClick={() => setQuestion(grant(student))}>Give access</button>}
                   </div>}</td>
@@ -146,9 +146,9 @@ export default function AdminAccess({ request, me }: { request: AdminRequest; me
             <tbody>{data.grants.map(item => (
               <tr key={item._id}>
                 <StudentCell student={item.registrationId}/><SeminarCell student={item.registrationId}/>
-                <td className="ss-error-cell">{item.reason}</td>
-                <td>{item.grantedByName}<small>{formatDateTime(item.grantedAt)}</small></td>
-                <td>{mayGrant && item.registrationId ? <button className="ss-text-btn ss-live-danger" onClick={() => {
+                <td data-label="Reason" className="ss-error-cell">{item.reason}</td>
+                <td data-label="Granted">{item.grantedByName}<small>{formatDateTime(item.grantedAt)}</small></td>
+                <td data-label="Action">{mayGrant && item.registrationId ? <button className="ss-text-btn ss-live-danger" onClick={() => {
                   const student = item.registrationId!;
                   setQuestion({
                     title: `Withdraw the access of ${student.studentName}?`, action: "Withdraw access", label: "Reason",

@@ -58,11 +58,11 @@ export default function AdminAuditLog({ request }: { request: AdminRequest }) {
           <thead><tr><th>Date</th><th>Administrator</th><th>Action</th><th>Target</th><th>Details</th></tr></thead>
           <tbody>{page.entries.map(entry => (
             <tr key={entry.id}>
-              <td>{formatDateTime(entry.createdAt)}</td>
-              <td><b>{entry.actorName || entry.actorType}</b><small>{entry.actorId}</small></td>
-              <td>{readable(entry.action)}</td>
-              <td>{entry.targetType || "—"}<small>{entry.targetId}</small></td>
-              <td className="ss-error-cell">{details(entry.metadata) || "—"}</td>
+              <td data-label="Date">{formatDateTime(entry.createdAt)}</td>
+              <td data-label="Administrator"><b>{entry.actorName || entry.actorType}</b><small>{entry.actorId}</small></td>
+              <td data-label="Action">{readable(entry.action)}</td>
+              <td data-label="Target">{entry.targetType || "—"}<small>{entry.targetId}</small></td>
+              <td data-label="Details" className="ss-error-cell">{details(entry.metadata) || "—"}</td>
             </tr>
           ))}</tbody>
         </table></div>

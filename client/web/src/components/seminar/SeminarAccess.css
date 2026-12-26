@@ -8,7 +8,7 @@
 
 .seminar-access-header {
   height: 76px;
-  padding: 0 7%;
+  padding: 0 max(5%, calc((100% - 1200px) / 2));
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -19,6 +19,7 @@
 .seminar-access-brand {
   display: flex;
   align-items: center;
+  min-height: 44px;
   gap: 11px;
   font-weight: 800;
   letter-spacing: 1.4px;
@@ -48,9 +49,33 @@
   flex: 1;
   margin: 65px auto;
   display: grid;
-  grid-template-columns: 1fr 440px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 460px);
   align-items: center;
-  gap: 80px;
+  gap: clamp(40px, 5vw, 72px);
+}
+
+/* Signed in: a short heading above a wide workspace. */
+.seminar-access-content.signed-in {
+  width: min(1200px, 90%);
+  margin: 44px auto 60px;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 28px;
+}
+
+.seminar-access-intro h1 {
+  max-width: none;
+  margin: 10px 0 8px;
+  font-size: clamp(28px, 3.4vw, 40px);
+}
+
+.signed-in .seminar-access-intro > p {
+  max-width: none;
+  margin: 0;
+}
+
+.signed-in .seminar-security-note {
+  margin-top: 12px;
 }
 
 .seminar-access-intro h1 {
@@ -106,8 +131,9 @@
 }
 
 .seminar-access-card > p {
-  color: #777;
-  font-size: 13px;
+  color: #6b6b6b;
+  font-size: 14px;
+  overflow-wrap: anywhere;
   line-height: 1.7;
   margin-bottom: 24px;
 }
@@ -129,7 +155,7 @@
   border-radius: 9px;
   padding: 0 14px;
   outline: none;
-  font-size: 14px;
+  font-size: 16px;
 }
 
 .seminar-access-card input:focus {
@@ -144,7 +170,7 @@
   font-weight: 800;
 }
 
-.seminar-access-card button:not(.seminar-back-button):not(.seminar-registration-option) {
+.seminar-primary-button {
   width: 100%;
   min-height: 49px;
   margin-top: 10px;
@@ -153,20 +179,21 @@
   background: #b9151b;
   color: white;
   font-weight: 700;
-  font-size: 13px;
+  font-size: 15px;
 }
 
-.seminar-access-card button:disabled {
+.seminar-access-page button:disabled {
   opacity: .5;
   cursor: not-allowed;
 }
 
 .seminar-back-button {
-  margin-top: 17px;
+  min-height: 44px;
+  margin-top: 8px;
   border: 0;
   background: transparent;
   color: #b9151b;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 700;
 }
 
@@ -176,8 +203,9 @@
   margin-top: 17px;
   padding: 12px;
   border-radius: 8px;
-  font-size: 12px;
+  font-size: 14px;
   line-height: 1.6;
+  overflow-wrap: anywhere;
 }
 
 .seminar-message {
@@ -195,52 +223,10 @@
   color: #76531b;
 }
 
-.seminar-registration-list {
+.seminar-session-grid {
   display: grid;
-  gap: 10px;
-}
-
-.seminar-registration-option {
-  width: 100%;
-  display: flex;
-  gap: 12px;
-  text-align: left;
-  align-items: flex-start;
-  border: 1px solid #eee2e2;
-  border-radius: 10px;
-  padding: 14px;
-  background: white;
-}
-
-.seminar-registration-option.selected {
-  border-color: #b9151b;
-  background: #fff8f8;
-}
-
-.seminar-option-check {
-  width: 20px;
-  height: 20px;
-  flex: 0 0 20px;
-  border: 1px solid #d6baba;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  color: #b9151b;
-  font-size: 12px;
-}
-
-.seminar-registration-option > span:last-child {
-  display: grid;
-  gap: 5px;
-}
-
-.seminar-registration-option strong {
-  font-size: 13px;
-}
-
-.seminar-registration-option small {
-  color: #777;
-  font-size: 11px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  gap: 14px;
 }
 
 .seminar-card-footer {
@@ -248,13 +234,18 @@
   margin-top: 28px;
   padding-top: 19px;
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  font-size: 11px;
-  color: #888;
+  gap: 0 10px;
+  font-size: 13px;
+  color: #6b6b6b;
 }
 
 .seminar-card-footer a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
   color: #b9151b;
   font-weight: 700;
 }
@@ -263,89 +254,245 @@
   padding: 22px;
   text-align: center;
   border-top: 1px solid #f1e6e6;
-  color: #888;
-  font-size: 11px;
+  color: #6b6b6b;
+  font-size: 12px;
 }
 
-@media (max-width: 800px) {
-  .seminar-access-content {
-    grid-template-columns: 1fr;
-    max-width: 480px;
+@media (max-width: 1023px) {
+  .seminar-access-content:not(.signed-in) {
+    width: min(560px, 90%);
+    grid-template-columns: minmax(0, 1fr);
+    align-content: center;
     gap: 32px;
     margin: 42px auto;
   }
+}
 
-  .seminar-access-intro h1 {
-    font-size: 37px;
-  }
-
-  .seminar-access-card {
-    padding: 25px;
-  }
-
+@media (max-width: 767px) {
   .seminar-access-header {
-    padding: 0 5%;
+    height: 64px;
+    padding: 0 16px;
+    gap: 12px;
   }
 
   .seminar-header-label {
-    font-size: 9px;
+    letter-spacing: .8px;
+    text-align: right;
   }
+
+  .seminar-access-content,
+  .seminar-access-content.signed-in,
+  .seminar-access-content:not(.signed-in) {
+    width: calc(100% - 32px);
+    align-content: start;
+    gap: 22px;
+    margin: 26px auto 36px;
+  }
+
+  .seminar-access-intro h1 {
+    margin: 10px 0;
+    font-size: clamp(28px, 8.4vw, 36px);
+  }
+
+  .seminar-access-intro > p {
+    margin: 0;
+    line-height: 1.6;
+  }
+
+  .seminar-security-note {
+    margin-top: 14px;
+  }
+
+  .seminar-access-card {
+    padding: 20px 16px;
+    border-radius: 16px;
+  }
+
 }
 
 
-/* Student live session availability */
-.seminar-live-sessions {
-  display: grid;
-  gap: 12px;
-  margin-top: 24px;
+/* Signed-in student: live now, upcoming, completed */
+.seminar-dashboard-heading {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px 24px;
 }
 
-.seminar-live-sessions h3 {
-  font-size: 15px;
+.seminar-dashboard-heading > div:first-child {
+  min-width: 0;
+}
+
+.seminar-dashboard-heading h1 {
+  margin: 0 0 4px;
+  font-family: Manrope, sans-serif;
+  font-size: clamp(26px, 3vw, 36px);
+  line-height: 1.2;
+}
+
+.seminar-dashboard-heading p {
   margin: 0;
+  color: #6b6b6b;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.seminar-dashboard-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.seminar-group {
+  padding: 24px;
+  border: 1px solid #f0e2e2;
+  border-radius: 18px;
+  background: white;
+}
+
+.seminar-group.active {
+  border: 2px solid #b9151b;
+  box-shadow: 0 12px 40px rgba(185, 21, 27, .1);
+}
+
+.seminar-group h2 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 16px;
+  font-family: Manrope, sans-serif;
+  font-size: 20px;
+}
+
+.seminar-group h2 span {
+  min-width: 26px;
+  padding: 2px 8px;
+  border-radius: 20px;
+  background: #f5eeee;
+  color: #6b4a4a;
+  font-size: 13px;
+  text-align: center;
+}
+
+.seminar-group.active h2 span {
+  background: #b9151b;
+  color: white;
+}
+
+.seminar-group-empty {
+  margin: 0;
+  color: #6b6b6b;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.seminar-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.seminar-badge {
+  width: fit-content;
+  padding: 4px 10px;
+  border-radius: 20px;
+  background: #eef0ef;
+  color: #56625b;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.seminar-badge.live {
+  background: #b9151b;
+  color: white;
+}
+
+.seminar-badge.scheduled {
+  background: #eaf1fb;
+  color: #2c5f9e;
+}
+
+.seminar-badge.paid,
+.seminar-badge.granted {
+  background: #e7f5eb;
+  color: #17713f;
+}
+
+.seminar-badge.unpaid {
+  background: #fff3dc;
+  color: #7d5510;
+}
+
+.seminar-badge.refunded,
+.seminar-badge.cancelled {
+  background: #fdeceb;
+  color: #a41920;
+}
+
+.seminar-visit {
+  display: grid;
+  gap: 4px;
+  padding-top: 8px;
+  border-top: 1px solid #eef2ef;
+}
+
+.seminar-visit b {
+  color: #263b2e;
+  font-size: 13px;
+}
+
+@media (max-width: 767px) {
+  .seminar-dashboard-heading > div:first-child {
+    flex: 1 1 100%;
+  }
+
+  .seminar-dashboard-actions,
+  .seminar-dashboard-actions > button {
+    flex: 1;
+  }
+
+  .seminar-group {
+    padding: 18px 14px;
+    border-radius: 16px;
+  }
 }
 
 .seminar-live-session-card {
   display: grid;
+  align-content: start;
   gap: 8px;
-  padding: 16px;
-  border: 1px solid #d8ebdd;
+  min-width: 0;
+  padding: 18px;
+  overflow-wrap: anywhere;
+  border: 1px solid #e9e4e4;
   border-radius: 12px;
-  background: #f7fcf8;
+  background: #fdfcfc;
 }
 
-.seminar-live-session-card strong {
-  font-size: 14px;
+.seminar-live-session-card.live {
+  border-color: #eccfd0;
+  background: #fff8f8;
+}
+
+.seminar-live-session-card > strong {
+  font-size: 16px;
 }
 
 .seminar-live-session-card small,
 .seminar-live-session-card p {
-  color: #66736a;
-  font-size: 12px;
+  color: #5a675e;
+  font-size: 13px;
   margin: 0;
 }
 
+/* Student LiveKit room */
 .seminar-live-indicator {
   color: #16834a;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 1px;
 }
 
-.seminar-live-sessions .seminar-empty button {
-  display: block;
-  width: 100%;
-  margin-top: 12px;
-  padding: 10px;
-  border: 0;
-  border-radius: 8px;
-  background: #b9151b;
-  color: white;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-/* Student LiveKit room */
 .student-room-content {
   width: min(1100px, 92%);
   margin: 40px auto;
@@ -355,7 +502,9 @@
 }
 .student-room-heading h1 {
   margin: 14px 0 8px;
-  font-size: clamp(23px, 4vw, 34px);
+  font-size: clamp(22px, 3vw, 32px);
+  line-height: 1.25;
+  overflow-wrap: anywhere;
 }
 .student-room-heading p {
   color: #777;
@@ -406,6 +555,7 @@
 .student-reconnect-panel button {
   border: 0;
   border-radius: 8px;
+  min-height: 44px;
   padding: 10px 16px;
   background: #b9151b;
   color: white;
@@ -431,7 +581,8 @@
 .student-room-controls button {
   border: 0;
   border-radius: 9px;
-  padding: 13px 22px;
+  min-height: 48px;
+  padding: 12px 20px;
   background: #b9151b;
   color: white;
   font-weight: 700;
@@ -440,25 +591,15 @@
 
 
 /* Student seminar status and attendance history */
-.seminar-session-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 12px;
-}
-
-.seminar-session-heading h3 {
-  margin: 0;
-}
-
 .seminar-refresh-button {
-  padding: 8px 12px;
+  flex: none;
+  min-height: 44px;
+  padding: 8px 16px;
   border: 1px solid #d8e4dc;
   border-radius: 8px;
   background: #fff;
   color: #28643e;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 700;
   cursor: pointer;
 }
@@ -468,30 +609,10 @@
   cursor: wait;
 }
 
-.seminar-session-status {
-  width: fit-content;
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 1px;
-}
-
-.seminar-status-live {
-  color: #16834a;
-}
-
-.seminar-status-scheduled {
-  color: #9a6a16;
-}
-
-.seminar-status-ended {
-  color: #68736c;
-}
-
-.seminar-status-note,
-.seminar-no-attendance {
+.seminar-status-note {
   margin: 0;
-  color: #66736a;
-  font-size: 12px;
+  color: #5a675e;
+  font-size: 13px;
   line-height: 1.6;
 }
 
@@ -506,7 +627,7 @@
 .seminar-attendance-history h4 {
   margin: 0;
   color: #263b2e;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .seminar-attendance-entry {
@@ -520,13 +641,13 @@
 
 .seminar-attendance-entry strong {
   color: #263b2e;
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .seminar-attendance-entry small,
 .seminar-attendance-entry span {
-  color: #66736a;
-  font-size: 11px;
+  color: #5a675e;
+  font-size: 13px;
   line-height: 1.5;
 }
 
@@ -543,7 +664,7 @@
   border-radius: 10px;
   background: #fff;
   color: #526257;
-  font-size: 12px;
+  font-size: 14px;
 }
 
 .student-room-permissions strong {
@@ -578,20 +699,28 @@
   background: #171717;
 }
 
-@media (max-width: 640px) {
+@media (max-width: 767px) {
   .student-room-permissions {
     align-items: flex-start;
     flex-direction: column;
   }
 
-  .student-media-actions {
+  .student-room-content {
+    width: calc(100% - 32px);
+    margin: 22px auto 36px;
+  }
+
+  .student-media-actions,
+  .student-media-actions button,
+  .student-room-controls > button,
+  .student-reconnect-panel button {
     width: 100%;
   }
 }
 
 
 /* STAR STEPS: Mobile live video sizing fix */
-@media (max-width: 640px) {
+@media (max-width: 767px) {
   .student-room-stage {
     width: 100%;
     min-height: 0;
@@ -615,5 +744,46 @@
     max-height: none;
     object-fit: contain;
     background: #111;
+  }
+}
+
+/* Desktop: the video uses the width, the controls stay beside it. */
+@media (min-width: 1024px) {
+  .student-room-content {
+    width: min(1360px, 92%);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 320px;
+    grid-template-rows: repeat(8, auto) 1fr;
+    column-gap: 28px;
+  }
+
+  .student-room-content > * {
+    grid-column: 2;
+  }
+
+  .student-room-heading {
+    grid-column: 1 / -1;
+  }
+
+  .student-room-stage {
+    grid-column: 1;
+    grid-row: 2 / -1;
+    align-self: start;
+    min-height: min(60vh, 560px);
+  }
+
+  .student-room-status {
+    margin-top: 0;
+  }
+
+  .student-room-controls,
+  .student-media-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .student-room-permissions {
+    align-items: flex-start;
+    flex-direction: column;
   }
 }

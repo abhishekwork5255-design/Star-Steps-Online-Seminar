@@ -294,6 +294,13 @@ export default function AdminDashboard() {
     return () => { active = false; };
   }, [refresh]);
 
+  useEffect(() => {
+    if (!mobileNav) return;
+    const close = (event: KeyboardEvent) => { if (event.key === "Escape") setMobileNav(false); };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [mobileNav]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return registrations;
@@ -547,7 +554,7 @@ export default function AdminDashboard() {
       </aside>
       {mobileNav && <button className="ss-scrim" aria-label="Close menu" onClick={() => setMobileNav(false)}/>}
       <main className="ss-main">
-        <header className="ss-topbar"><button className="ss-menu" onClick={() => setMobileNav(true)} aria-label="Open menu"><Menu/></button><div className="ss-breadcrumb">Workspace <span>/</span> <b>{nav.find(n => n.id === tab)?.label}</b></div><div className="ss-top-actions"><span className="ss-live"><i/> API connected</span><button className="ss-icon-btn" onClick={() => void refresh()} title="Refresh"><RefreshCw size={17}/></button></div></header>
+        <header className="ss-topbar"><button className="ss-menu" onClick={() => setMobileNav(true)} aria-label="Open menu" aria-expanded={mobileNav}><Menu/></button><div className="ss-breadcrumb">Workspace <span>/</span> <b>{nav.find(n => n.id === tab)?.label}</b></div><div className="ss-top-actions"><span className="ss-live"><i/> API connected</span><button className="ss-icon-btn" onClick={() => void refresh()} title="Refresh" aria-label="Refresh"><RefreshCw size={17}/></button></div></header>
         <div className="ss-content">
           <div className="ss-page-heading"><div><p className="ss-kicker">STAR STEPS / ADMINISTRATION</p><h1>{tab === "overview" ? "Dashboard overview" : nav.find(n => n.id === tab)?.label}</h1><p className="ss-muted">{tab === "overview" ? "Your seminar operations at a glance." : tab === "seminars" ? "Create, publish and reschedule seminars, and see who is registered." : tab === "registrations" ? "View and search student registrations." : tab === "notifications" ? "Manage Meta WhatsApp and email notifications." : tab === "automations" ? "Configure timing, retries, templates and pause/resume controls." : descriptions[tab] ?? "Schedule and host interactive live seminars."}</p></div><button className="ss-secondary" onClick={() => void refresh()} disabled={loading}><RefreshCw size={16} className={loading ? "ss-spin" : ""}/> Refresh</button></div>
           {error && <div className="ss-alert error">{error}</div>}{notice && <div className="ss-alert success"><CheckCircle2 size={16}/>{notice}</div>}
@@ -721,11 +728,11 @@ export default function AdminDashboard() {
                 <thead><tr><th>Student</th><th>Channel</th><th>Template</th><th>Status</th><th>Attempt</th><th>Date</th></tr></thead>
                 <tbody>{communication.map((log) => (
                   <tr key={log._id}>
-                    <td><b>{log.studentName || "Deleted registration"}</b><small>{log.manual ? "Manual resend" : "Automated"}</small></td>
-                    <td>{log.channel}</td><td>{log.templateName || "—"}</td>
-                    <td><span className={`ss-status ${log.status}`} title={log.error || log.providerMessageId || undefined}>{log.status}</span>{log.error && <small>{log.error}</small>}</td>
-                    <td>{log.attempt}</td>
-                    <td>{new Date(log.createdAt).toLocaleString("en-IN")}</td>
+                    <td data-label="Student"><b>{log.studentName || "Deleted registration"}</b><small>{log.manual ? "Manual resend" : "Automated"}</small></td>
+                    <td data-label="Channel">{log.channel}</td><td data-label="Template">{log.templateName || "—"}</td>
+                    <td data-label="Status"><span className={`ss-status ${log.status}`} title={log.error || log.providerMessageId || undefined}>{log.status}</span>{log.error && <small>{log.error}</small>}</td>
+                    <td data-label="Attempt">{log.attempt}</td>
+                    <td data-label="Date">{new Date(log.createdAt).toLocaleString("en-IN")}</td>
                   </tr>
                 ))}</tbody>
               </table></div>
@@ -1154,11 +1161,11 @@ function StudentJourneyPanel() {
                   <tbody>
                     {selected.payments.map((payment) => (
                       <tr key={payment._id}>
-                        <td><b>₹{payment.amount.toFixed(2)}</b></td>
-                        <td><span className={`ss-status ${payment.status}`}>{payment.status}</span>{payment.refundStatus && <small>Refund: {payment.refundStatus}</small>}</td>
-                        <td>{payment.razorpayOrderId || "—"}</td>
-                        <td>{payment.razorpayPaymentId || "—"}</td>
-                        <td>{formatDate(payment.createdAt)}</td>
+                        <td data-label="Amount"><b>₹{payment.amount.toFixed(2)}</b></td>
+                        <td data-label="Status"><span className={`ss-status ${payment.status}`}>{payment.status}</span>{payment.refundStatus && <small>Refund: {payment.refundStatus}</small>}</td>
+                        <td data-label="Order ID">{payment.razorpayOrderId || "—"}</td>
+                        <td data-label="Payment ID">{payment.razorpayPaymentId || "—"}</td>
+                        <td data-label="Created">{formatDate(payment.createdAt)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -1186,11 +1193,11 @@ function StudentJourneyPanel() {
                   <tbody>
                     {selected.attendance.map((item) => (
                       <tr key={item._id}>
-                        <td>Run {item.runNumber}</td>
-                        <td>{formatDate(item.joinedAt)}</td>
-                        <td>{formatDate(item.leftAt)}</td>
-                        <td>{duration(item.durationSeconds)}</td>
-                        <td><span className={`ss-status ${item.status}`}>{item.status}</span></td>
+                        <td data-label="Run">Run {item.runNumber}</td>
+                        <td data-label="Joined">{formatDate(item.joinedAt)}</td>
+                        <td data-label="Left">{formatDate(item.leftAt)}</td>
+                        <td data-label="Duration">{duration(item.durationSeconds)}</td>
+                        <td data-label="Status"><span className={`ss-status ${item.status}`}>{item.status}</span></td>
                       </tr>
                     ))}
                   </tbody>
@@ -1241,9 +1248,9 @@ type RegistrationSelection = { selectedIds: Set<string>; onToggleSelected: (regi
 function RegistrationTable({rows,onResendEmail,selection}:{rows:Registration[];onResendEmail?: (registrationId:string)=>void;selection?:RegistrationSelection}) {
   const selectedCount = selection ? rows.filter(r => selection.selectedIds.has(r._id)).length : 0;
   if (!rows.length) return <div className="ss-empty"><Users size={24}/><b>No registrations found</b><span>New registrations will appear here.</span></div>;
-  return <div className="ss-table-wrap"><table className="ss-table"><thead><tr>{selection && <th className="ss-check-cell"><input type="checkbox" aria-label="Select all shown registrations" checked={selectedCount === rows.length} ref={el => { if (el) el.indeterminate = selectedCount > 0 && selectedCount < rows.length; }} onChange={() => selection.onToggleVisible(rows)}/></th>}<th>Student</th><th>Contact</th><th>Seminar / slot</th><th>Status</th><th>Date</th><th>Action</th></tr></thead><tbody>{rows.map(r=><tr key={r._id} className={selection?.selectedIds.has(r._id) ? "ss-row-selected" : undefined}>{selection && <td className="ss-check-cell"><input type="checkbox" aria-label={`Select ${r.studentName}`} checked={selection.selectedIds.has(r._id)} onChange={() => selection.onToggleSelected(r._id)}/></td>}<td><b>{r.studentName}</b><small>{r.parentName || r.grade || "Student"}</small></td><td>{r.phone}<small>{r.email}</small></td><td><b>{r.seminarName || "—"}</b><small>{r.seminarSlot || `${r.seminarDate || ""} ${r.seminarTime || ""}`}</small></td><td><span className={`ss-status ${(r.status || "registered").toLowerCase()}`}>{r.status || "registered"}</span></td><td>{r.createdAt ? new Date(r.createdAt).toLocaleDateString("en-IN") : "—"}</td><td>{onResendEmail && <button className="ss-text-btn" onClick={() => onResendEmail(r._id)}>Resend email</button>}</td></tr>)}</tbody></table></div>;
+  return <div className="ss-table-wrap"><table className="ss-table"><thead><tr>{selection && <th className="ss-check-cell"><label><input type="checkbox" aria-label="Select all shown registrations" checked={selectedCount === rows.length} ref={el => { if (el) el.indeterminate = selectedCount > 0 && selectedCount < rows.length; }} onChange={() => selection.onToggleVisible(rows)}/><span>Select all shown</span></label></th>}<th>Student</th><th>Contact</th><th>Seminar / slot</th><th>Status</th><th>Date</th><th>Action</th></tr></thead><tbody>{rows.map(r=><tr key={r._id} className={selection?.selectedIds.has(r._id) ? "ss-row-selected" : undefined}>{selection && <td className="ss-check-cell"><label><input type="checkbox" aria-label={`Select ${r.studentName}`} checked={selection.selectedIds.has(r._id)} onChange={() => selection.onToggleSelected(r._id)}/></label></td>}<td data-label="Student"><b>{r.studentName}</b><small>{r.parentName || r.grade || "Student"}</small></td><td data-label="Contact">{r.phone}<small>{r.email}</small></td><td data-label="Seminar / slot"><b>{r.seminarName || "—"}</b><small>{r.seminarSlot || `${r.seminarDate || ""} ${r.seminarTime || ""}`}</small></td><td data-label="Status"><span className={`ss-status ${(r.status || "registered").toLowerCase()}`}>{r.status || "registered"}</span></td><td data-label="Date">{r.createdAt ? new Date(r.createdAt).toLocaleDateString("en-IN") : "—"}</td><td data-label="Action">{onResendEmail && <button className="ss-text-btn" onClick={() => onResendEmail(r._id)}>Resend email</button>}</td></tr>)}</tbody></table></div>;
 }
 function LogTable({rows}:{rows:Log[]}) {
   if (!rows.length) return <div className="ss-empty"><Bell size={24}/><b>No notification attempts yet</b><span>Delivery logs will appear after a registration or payment event.</span></div>;
-  return <div className="ss-table-wrap"><table className="ss-table"><thead><tr><th>Student</th><th>Channel</th><th>Recipient</th><th>Status</th><th>Error / message</th><th>Date</th></tr></thead><tbody>{rows.map(l=><tr key={l._id}><td><b>{l.studentName}</b></td><td><span className="ss-channel-cell">{l.channel === "email" ? <Mail size={15}/> : <MessageCircle size={15}/>} {l.channel}</span></td><td>{l.recipient}</td><td><span className={`ss-status ${l.status}`}>{l.status}</span></td><td className="ss-error-cell">{l.error || l.message || "—"}</td><td>{new Date(l.createdAt).toLocaleString("en-IN")}</td></tr>)}</tbody></table></div>;
+  return <div className="ss-table-wrap"><table className="ss-table"><thead><tr><th>Student</th><th>Channel</th><th>Recipient</th><th>Status</th><th>Error / message</th><th>Date</th></tr></thead><tbody>{rows.map(l=><tr key={l._id}><td data-label="Student"><b>{l.studentName}</b></td><td data-label="Channel"><span className="ss-channel-cell">{l.channel === "email" ? <Mail size={15}/> : <MessageCircle size={15}/>} {l.channel}</span></td><td data-label="Recipient">{l.recipient}</td><td data-label="Status"><span className={`ss-status ${l.status}`}>{l.status}</span></td><td data-label="Error / message" className="ss-error-cell">{l.error || l.message || "—"}</td><td data-label="Date">{new Date(l.createdAt).toLocaleString("en-IN")}</td></tr>)}</tbody></table></div>;
 }

@@ -86,12 +86,12 @@ export default function AdminTeam({ request, me, onOwnChange }: { request: Admin
               const self = account.id === me.id;
               return (
                 <tr key={account.id}>
-                  <td><b>{account.name}{self && " (you)"}</b><small>{account.email}</small></td>
-                  <td>{account.role === "super_admin" ? "Super Admin" : "Admin"}<small title={account.permissions.join(", ")}>{account.role === "super_admin" ? "All permissions" : `${account.permissions.length} permission${account.permissions.length === 1 ? "" : "s"}`}</small></td>
-                  <td><span className={`ss-status ${!account.active ? "failed" : account.hasPassword ? "" : "pending"}`}>{!account.active ? "Deactivated" : account.hasPassword ? "Active" : "Invited"}</span></td>
-                  <td>{formatDateTime(account.lastLoginAt)}</td>
-                  <td>{account.activeSessions}</td>
-                  <td><div className="ss-live-actions">
+                  <td data-label="Name"><b>{account.name}{self && " (you)"}</b><small>{account.email}</small></td>
+                  <td data-label="Role">{account.role === "super_admin" ? "Super Admin" : "Admin"}<small title={account.permissions.join(", ")}>{account.role === "super_admin" ? "All permissions" : `${account.permissions.length} permission${account.permissions.length === 1 ? "" : "s"}`}</small></td>
+                  <td data-label="Status"><span className={`ss-status ${!account.active ? "failed" : account.hasPassword ? "" : "pending"}`}>{!account.active ? "Deactivated" : account.hasPassword ? "Active" : "Invited"}</span></td>
+                  <td data-label="Last sign-in">{formatDateTime(account.lastLoginAt)}</td>
+                  <td data-label="Sessions">{account.activeSessions}</td>
+                  <td data-label="Actions"><div className="ss-live-actions">
                     <button className="ss-text-btn" disabled={busy} onClick={() => { setNotice(""); setEditing(account); }}><Pencil size={14}/> Edit</button>
                     {account.active && <button className="ss-text-btn" disabled={busy} onClick={() => void run(post(account, "send-link"), `A link to choose a password was sent to ${account.email}.`)}><Mail size={14}/> {account.hasPassword ? "Send password link" : "Send invitation again"}</button>}
                     {!self && account.activeSessions > 0 && <button className="ss-text-btn" disabled={busy} onClick={() => void run(post(account, "sign-out"), `${account.name} was signed out everywhere.`)}>Sign out</button>}

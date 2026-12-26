@@ -13,16 +13,15 @@ import {
   MicOff,
   Users,
   Play,
-  Square,
   RefreshCw,
   ShieldCheck,
   MonitorUp,
   UserX,
   VolumeX,
-  Radio,
   Wifi,
   WifiOff,
 } from "lucide-react";
+import SessionSections, { type SeminarSlot, type SeminarWithoutSession, type Session } from "./SessionSections";
 
 
 type Registration = {
@@ -33,27 +32,6 @@ type Registration = {
   seminarTime: string;
   seminarSlot: string;
   status?: string;
-};
-
-type Session = {
-  _id: string;
-  seminarName: string;
-  seminarDate: string;
-  seminarTime: string;
-  seminarSlot: string;
-  roomName: string;
-  status: "scheduled" | "live" | "ended";
-  capacity: number;
-  startedAt?: string;
-  endedAt?: string;
-  currentRunId?: string;
-  runs?: Array<{
-    runId: string;
-    runNumber: number;
-    startedAt: string;
-    endedAt?: string;
-    status: "live" | "ended";
-  }>;
 };
 
 type ParticipantTrack = {
@@ -75,6 +53,10 @@ type LiveParticipant = {
     canPublishSources?: string[];
   } | null;
 };
+
+type Overview = { sessions: Session[]; withoutSession: SeminarWithoutSession[] };
+
+const LIVE_REFRESH_MS = 30_000;
 
 type ApiResult<T> = T & { success?: boolean; message?: string };
 
@@ -162,7 +144,11 @@ export default function LiveSeminarPanel({
   registrations: Registration[];
 }) {
   const [sessions, setSessions] = useState<Session[]>([]);
-  const [participants, setParticipants] = useState<LiveParticipant[]>([]);
+  const [withoutSession, setWithoutSession] = useState<SeminarWithoutSession[]>([]);
+  /** Of one room only, so that no action reaches the students of another. */
+  const [loaded, setLoaded] = useState<{ sessionId: string; participants: LiveParticipant[] } | null>(null);
+  const [controlledId, setControlledId] = useState("");
+  const [hostSessionId, setHostSessionId] = useState("");
   const [selectedSlot, setSelectedSlot] = useState("");
   const [room, setRoom] = useState<Room | null>(null);
   const [busy, setBusy] = useState(false);
@@ -196,10 +182,9 @@ export default function LiveSeminarPanel({
     setLoading(true);
     setError("");
     try {
-      const result = await request<ApiResult<{ sessions: Session[] }>>(
-        "/admin/sessions",
-      );
+      const result = await request<ApiResult<Overview>>("/admin/sessions");
       setSessions(result.sessions || []);
+      setWithoutSession(result.withoutSession || []);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Unable to load sessions.");
     } finally {
@@ -212,7 +197,7 @@ export default function LiveSeminarPanel({
       const result = await request<ApiResult<{
         participants: LiveParticipant[];
       }>>(`/admin/sessions/${sessionId}/participants`);
-      setParticipants(result.participants || []);
+      setLoaded({ sessionId, participants: result.participants || [] });
     } catch (e) {
       setError(e instanceof Error ? e.message : "Unable to load participants.");
     }
@@ -223,11 +208,10 @@ export default function LiveSeminarPanel({
 
     const fetchInitialSessions = async () => {
       try {
-        const result = await request<ApiResult<{ sessions: Session[] }>>(
-          "/admin/sessions",
-        );
+        const result = await request<ApiResult<Overview>>("/admin/sessions");
         if (!cancelled) {
           setSessions(result.sessions || []);
+          setWithoutSession(result.withoutSession || []);
         }
       } catch (e) {
         if (!cancelled) {
@@ -276,6 +260,38 @@ export default function LiveSeminarPanel({
     };
   }, [room]);
 
+  const live = sessions.filter((item) => item.state === "live");
+  const activeSession =
+    live.find((item) => item._id === controlledId) ??
+    live.find((item) => item._id === hostSessionId) ??
+    live[0];
+  const activeId = activeSession?._id;
+  const participants = loaded && loaded.sessionId === activeId ? loaded.participants : null;
+  // The room of the host, if its session is the one on screen.
+  const activeRoom = hostSessionId === activeId ? room : null;
+
+  useEffect(() => {
+    if (!activeId) return;
+    const refresh = () => void loadParticipants(activeId);
+    const first = setTimeout(refresh, 0);
+    // Keeps the number of students current while a session is live.
+    const timer = setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      refresh();
+      request<ApiResult<Overview>>("/admin/sessions")
+        .then((result) => {
+          setSessions(result.sessions || []);
+          setWithoutSession(result.withoutSession || []);
+        })
+        // An old number must not look current.
+        .catch(() => setSessions((items) => items.map((item) => ({ ...item, participantCount: null }))));
+    }, LIVE_REFRESH_MS);
+    return () => {
+      clearTimeout(first);
+      clearInterval(timer);
+    };
+  }, [activeId, loadParticipants]);
+
   const runAction = async (action: () => Promise<void>, success: string) => {
     setBusy(true);
     setError("");
@@ -291,24 +307,22 @@ export default function LiveSeminarPanel({
     }
   };
 
-  const createSession = async () => {
+  const createSession = async ({ seminarName, seminarDate, seminarTime, seminarSlot }: SeminarSlot) => {
+    await runAction(async () => {
+      await request("/admin/sessions", {
+        method: "POST",
+        body: JSON.stringify({ seminarName, seminarDate, seminarTime, seminarSlot }),
+      });
+    }, "Seminar session created.");
+  };
+
+  const createSelected = async () => {
     const selected = slots.find((slot) => slot.key === selectedSlot)?.item;
     if (!selected) {
       setError("Please select a registered seminar slot.");
       return;
     }
-
-    await runAction(async () => {
-      await request("/admin/sessions", {
-        method: "POST",
-        body: JSON.stringify({
-          seminarName: selected.seminarName,
-          seminarDate: selected.seminarDate,
-          seminarTime: selected.seminarTime,
-          seminarSlot: selected.seminarSlot,
-        }),
-      });
-    }, "Seminar session created.");
+    await createSession(selected);
   };
 
   const startSession = async (session: Session) => {
@@ -320,7 +334,7 @@ export default function LiveSeminarPanel({
   };
 
   const endSession = async (session: Session) => {
-    if (!window.confirm("End this seminar and disconnect all participants?")) {
+    if (!window.confirm(`End "${session.seminarName}" (${session.seminarSlot}) and disconnect all participants?`)) {
       return;
     }
 
@@ -328,12 +342,13 @@ export default function LiveSeminarPanel({
       await request(`/admin/sessions/${session._id}/end`, {
         method: "POST",
       });
-      if (room) {
+      // The host may be in the room of another live session.
+      if (room && hostSessionId === session._id) {
         await room.disconnect();
         setRoom(null);
+        setHostSessionId("");
         setCameraOn(false);
         setMicrophoneOn(false);
-        setParticipants([]);
       }
     }, "Seminar ended.");
   };
@@ -358,6 +373,8 @@ export default function LiveSeminarPanel({
 
       await nextRoom.connect(credentials.serverUrl, credentials.token);
       setRoom(nextRoom);
+      setHostSessionId(session._id);
+      setControlledId(session._id);
 
       try {
         await nextRoom.localParticipant.setCameraEnabled(true);
@@ -411,7 +428,7 @@ export default function LiveSeminarPanel({
     setRoom(null);
     setCameraOn(false);
     setMicrophoneOn(false);
-    setParticipants([]);
+    setHostSessionId("");
     setNotice("You left the seminar room. The seminar is still live.");
   };
 
@@ -479,267 +496,195 @@ export default function LiveSeminarPanel({
     }, "Participant removed.");
   };
 
-  const activeSession = sessions.find((item) => item.status === "live");
-
   const refreshParticipants = () => {
     if (activeSession) void loadParticipants(activeSession._id);
   };
 
-  const remoteParticipants = room
-    ? [...room.remoteParticipants.values()]
+  const remoteParticipants = activeRoom
+    ? [...activeRoom.remoteParticipants.values()]
     : [];
+
+  const createForm = (
+    <>
+      <div className="ss-live-create">
+        <div>
+          <label className="ss-label" htmlFor="live-seminar-slot">
+            Create a session for a registered seminar slot
+          </label>
+          <select
+            id="live-seminar-slot"
+            className="ss-input"
+            value={selectedSlot}
+            onChange={(event) => setSelectedSlot(event.target.value)}
+          >
+            <option value="">Select a registered seminar slot</option>
+            {slots.map(({ key, item }) => (
+              <option key={key} value={key}>
+                {item.seminarName} · {item.seminarDate} · {item.seminarTime} · {item.seminarSlot}
+              </option>
+            ))}
+          </select>
+        </div>
+        <button className="ss-primary" disabled={busy || !selectedSlot} onClick={() => void createSelected()}>
+          <Play size={15} /> Create session
+        </button>
+      </div>
+      <p className="ss-help">
+        Session creation requires an existing registered seminar slot.
+        Student room access still requires a paid registration.
+      </p>
+    </>
+  );
+
+  const roomControls = activeSession && (
+    <section className="ss-panel">
+      <div className="ss-panel-head">
+        <div>
+          <h2><Users size={18} /> Live room controls</h2>
+          <p>{activeSession.seminarName} · {activeSession.seminarSlot}<br />{activeSession.roomName}</p>
+        </div>
+        <button className="ss-secondary" onClick={refreshParticipants}>
+          <RefreshCw size={14} /> Refresh participants
+        </button>
+      </div>
+
+      <div className="ss-live-host-bar">
+        <span className={activeRoom ? "ss-live-connected" : "ss-live-disconnected"}>
+          {activeRoom ? <Wifi size={15} /> : <WifiOff size={15} />}
+          {activeRoom ? "Host connected" : "Host not joined"}
+        </span>
+        {activeRoom && (
+          <>
+            <button className="ss-secondary" disabled={busy} onClick={() => void toggleCamera()}>
+              {cameraOn ? <Video size={15} /> : <VideoOff size={15} />}
+              {cameraOn ? "Camera on" : "Camera off"}
+            </button>
+            <button className="ss-secondary" disabled={busy} onClick={() => void toggleMicrophone()}>
+              {microphoneOn ? <Mic size={15} /> : <MicOff size={15} />}
+              {microphoneOn ? "Mic on" : "Mic off"}
+            </button>
+            <button className="ss-secondary" onClick={() => void leaveRoom()}>
+              Leave room
+            </button>
+          </>
+        )}
+      </div>
+
+      {activeRoom && (
+        <div className="ss-live-video-grid">
+          <div className="ss-live-video-card">
+            {[...activeRoom.localParticipant.videoTrackPublications.values()].some(
+              (publication) => publication.track?.kind === Track.Kind.Video,
+            ) ? (
+              <ParticipantVideo participant={activeRoom.localParticipant} revision={roomRevision} />
+            ) : (
+              <div className="ss-live-video-placeholder"><VideoOff size={25} /> Camera is off</div>
+            )}
+            <b>You · Host</b>
+          </div>
+          {remoteParticipants.map((participant) => (
+            <div className="ss-live-video-card" key={participant.identity}>
+              <ParticipantVideo participant={participant} revision={roomRevision} />
+              <b>{participant.name || participant.identity}</b>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="ss-live-participant-heading">
+        <b>Student participants</b>
+        <span>{participants ? `${participants.length} connected` : "Loading"}</span>
+      </div>
+
+      {!participants ? null : participants.length === 0 ? (
+        <div className="ss-empty">
+          <Users size={22} />
+          <b>No students currently connected</b>
+          <span>Participants appear after they join the live seminar.</span>
+        </div>
+      ) : (
+        <div className="ss-table-wrap">
+          <table className="ss-table">
+            <thead>
+              <tr>
+                <th>Student</th>
+                <th>Camera</th>
+                <th>Microphone</th>
+                <th>Screen share</th>
+                <th>Moderation</th>
+              </tr>
+            </thead>
+            <tbody>
+              {participants.map((participant) => (
+                <tr key={participant.identity}>
+                  <td data-label="Student">
+                    <b>{participant.name}</b>
+                    <small>{participant.identity}</small>
+                  </td>
+                  <td data-label="Camera">
+                    <button className="ss-text-btn" disabled={busy} onClick={() => void updatePermissions(participant, "camera")}>
+                      {sourceAllowed(participant, "camera") ? "Revoke" : "Allow"}
+                    </button>
+                  </td>
+                  <td data-label="Microphone">
+                    <button className="ss-text-btn" disabled={busy} onClick={() => void updatePermissions(participant, "microphone")}>
+                      {sourceAllowed(participant, "microphone") ? "Revoke" : "Allow"}
+                    </button>
+                  </td>
+                  <td data-label="Screen share">
+                    <button className="ss-text-btn" disabled={busy} onClick={() => void updatePermissions(participant, "screen")}>
+                      <MonitorUp size={14} />
+                      {sourceAllowed(participant, "screen") ? "Revoke" : "Allow"}
+                    </button>
+                  </td>
+                  <td data-label="Moderation">
+                    <div className="ss-live-actions">
+                      <button className="ss-secondary" disabled={busy} title="Mute microphone" onClick={() => void muteParticipant(participant)}>
+                        <VolumeX size={14} /> Mute
+                      </button>
+                      <button className="ss-secondary ss-live-danger" disabled={busy} title="Remove participant" onClick={() => void removeParticipant(participant)}>
+                        <UserX size={14} /> Remove
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <div className="ss-meta-info">
+        <ShieldCheck size={15} />
+        Students initially join with media publishing disabled. Host permissions control camera,
+        microphone and screen sharing. Recording controls are not enabled in this panel yet.
+      </div>
+    </section>
+  );
 
   return (
     <div className="ss-stack ss-live-seminar">
       {error && <div className="ss-alert error">{error}</div>}
       {notice && <div className="ss-alert success">{notice}</div>}
 
-      <section className="ss-panel">
-        <div className="ss-panel-head">
-          <div>
-            <h2><Radio size={18} /> Seminar sessions</h2>
-            <p>Create and manage live rooms for registered seminar slots.</p>
-          </div>
-          <button className="ss-secondary" onClick={() => void loadSessions()} disabled={loading}>
-            <RefreshCw size={15} className={loading ? "ss-spin" : ""} />
-            Refresh
-          </button>
-        </div>
-
-        <div className="ss-live-create">
-          <div>
-            <label className="ss-label" htmlFor="live-seminar-slot">
-              Registered seminar slot
-            </label>
-            <select
-              id="live-seminar-slot"
-              className="ss-input"
-              value={selectedSlot}
-              onChange={(event) => setSelectedSlot(event.target.value)}
-            >
-              <option value="">Select a registered seminar slot</option>
-              {slots.map(({ key, item }) => (
-                <option key={key} value={key}>
-                  {item.seminarName} · {item.seminarDate} · {item.seminarTime} · {item.seminarSlot}
-                </option>
-              ))}
-            </select>
-          </div>
-          <button className="ss-primary" disabled={busy || !selectedSlot} onClick={() => void createSession()}>
-            <Play size={15} /> Create session
-          </button>
-        </div>
-        <p className="ss-help">
-          Session creation requires an existing registered seminar slot.
-          Student room access still requires a paid registration.
-        </p>
-      </section>
-
-      <section className="ss-panel">
-        <div className="ss-panel-head">
-          <div>
-            <h2>Session management</h2>
-            <p>{sessions.length} session(s) in the system · Maximum capacity 101</p>
-          </div>
-        </div>
-
-        {sessions.length === 0 ? (
-          <div className="ss-empty">
-            <Video size={25} />
-            <b>No seminar sessions yet</b>
-            <span>Create a session using a registered seminar slot.</span>
-          </div>
-        ) : (
-          <div className="ss-table-wrap">
-            <table className="ss-table">
-              <thead>
-                <tr>
-                  <th>Seminar</th>
-                  <th>Date / Time</th>
-                  <th>Status</th>
-                  <th>Capacity</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {sessions.map((session) => (
-                  <tr key={session._id}>
-                    <td>
-                      <b>{session.seminarName}</b>
-                      <small>{session.seminarSlot}</small>
-                      {session.runs && session.runs.length > 0 && (
-                        <small>
-                          {session.runs.length} run(s) · Latest run #
-                          {session.runs[session.runs.length - 1].runNumber} ·
-                          {session.runs[session.runs.length - 1].status}
-                        </small>
-                      )}
-                    </td>
-                    <td>{session.seminarDate}<small>{session.seminarTime}</small></td>
-                    <td><span className={`ss-status ${session.status}`}>{session.status}</span></td>
-                    <td>{session.capacity || 101}</td>
-                    <td>
-                      <div className="ss-live-actions">
-                        {session.status === "scheduled" && (
-                          <button className="ss-primary" disabled={busy} onClick={() => void startSession(session)}>
-                            <Play size={14} /> Start
-                          </button>
-                        )}
-                        {session.status === "live" && (
-                          <>
-                            <button className="ss-primary" disabled={busy} onClick={() => void joinAsHost(session)}>
-                              <Video size={14} /> Join host
-                            </button>
-                            <button className="ss-secondary" disabled={busy} onClick={() => void endSession(session)}>
-                              <Square size={14} /> End
-                            </button>
-                          </>
-                        )}
-                        {session.status === "ended" && (
-                          <button
-                            className="ss-primary"
-                            disabled={busy}
-                            onClick={() => void startSession(session)}
-                            title="Start a new run in the same seminar room"
-                          >
-                            <Play size={14} /> Restart
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-
-      {activeSession && (
-        <section className="ss-panel">
-          <div className="ss-panel-head">
-            <div>
-              <h2><Users size={18} /> Live room controls</h2>
-              <p>{activeSession.seminarName} · {activeSession.roomName}</p>
-            </div>
-            <button className="ss-secondary" onClick={refreshParticipants}>
-              <RefreshCw size={14} /> Refresh participants
-            </button>
-          </div>
-
-          <div className="ss-live-host-bar">
-            <span className={room ? "ss-live-connected" : "ss-live-disconnected"}>
-              {room ? <Wifi size={15} /> : <WifiOff size={15} />}
-              {room ? "Host connected" : "Host not joined"}
-            </span>
-            {room && (
-              <>
-                <button className="ss-secondary" disabled={busy} onClick={() => void toggleCamera()}>
-                  {cameraOn ? <Video size={15} /> : <VideoOff size={15} />}
-                  {cameraOn ? "Camera on" : "Camera off"}
-                </button>
-                <button className="ss-secondary" disabled={busy} onClick={() => void toggleMicrophone()}>
-                  {microphoneOn ? <Mic size={15} /> : <MicOff size={15} />}
-                  {microphoneOn ? "Mic on" : "Mic off"}
-                </button>
-                <button className="ss-secondary" onClick={() => void leaveRoom()}>
-                  Leave room
-                </button>
-              </>
-            )}
-          </div>
-
-          {room && (
-            <div className="ss-live-video-grid">
-              <div className="ss-live-video-card">
-                {[...room.localParticipant.videoTrackPublications.values()].some(
-                  (publication) => publication.track?.kind === Track.Kind.Video,
-                ) ? (
-                  <ParticipantVideo participant={room.localParticipant} revision={roomRevision} />
-                ) : (
-                  <div className="ss-live-video-placeholder"><VideoOff size={25} /> Camera is off</div>
-                )}
-                <b>You · Host</b>
-              </div>
-              {remoteParticipants.map((participant) => (
-                <div className="ss-live-video-card" key={participant.identity}>
-                  <ParticipantVideo participant={participant} revision={roomRevision} />
-                  <b>{participant.name || participant.identity}</b>
-                </div>
-              ))}
-            </div>
-          )}
-
-          <div className="ss-live-participant-heading">
-            <b>Student participants</b>
-            <span>{participants.length} connected</span>
-          </div>
-
-          {participants.length === 0 ? (
-            <div className="ss-empty">
-              <Users size={22} />
-              <b>No students currently connected</b>
-              <span>Participants appear after they join the live seminar.</span>
-            </div>
-          ) : (
-            <div className="ss-table-wrap">
-              <table className="ss-table">
-                <thead>
-                  <tr>
-                    <th>Student</th>
-                    <th>Camera</th>
-                    <th>Microphone</th>
-                    <th>Screen share</th>
-                    <th>Moderation</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {participants.map((participant) => (
-                    <tr key={participant.identity}>
-                      <td>
-                        <b>{participant.name}</b>
-                        <small>{participant.identity}</small>
-                      </td>
-                      <td>
-                        <button className="ss-text-btn" disabled={busy} onClick={() => void updatePermissions(participant, "camera")}>
-                          {sourceAllowed(participant, "camera") ? "Revoke" : "Allow"}
-                        </button>
-                      </td>
-                      <td>
-                        <button className="ss-text-btn" disabled={busy} onClick={() => void updatePermissions(participant, "microphone")}>
-                          {sourceAllowed(participant, "microphone") ? "Revoke" : "Allow"}
-                        </button>
-                      </td>
-                      <td>
-                        <button className="ss-text-btn" disabled={busy} onClick={() => void updatePermissions(participant, "screen")}>
-                          <MonitorUp size={14} />
-                          {sourceAllowed(participant, "screen") ? "Revoke" : "Allow"}
-                        </button>
-                      </td>
-                      <td>
-                        <div className="ss-live-actions">
-                          <button className="ss-secondary" disabled={busy} title="Mute microphone" onClick={() => void muteParticipant(participant)}>
-                            <VolumeX size={14} /> Mute
-                          </button>
-                          <button className="ss-secondary ss-live-danger" disabled={busy} title="Remove participant" onClick={() => void removeParticipant(participant)}>
-                            <UserX size={14} /> Remove
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-
-          <div className="ss-meta-info">
-            <ShieldCheck size={15} />
-            Students initially join with media publishing disabled. Host permissions control camera,
-            microphone and screen sharing. Recording controls are not enabled in this panel yet.
-          </div>
-        </section>
-      )}
+      <SessionSections
+        sessions={sessions}
+        withoutSession={withoutSession}
+        loading={loading}
+        busy={busy}
+        activeId={activeId}
+        onRefresh={() => {
+          void loadSessions();
+          refreshParticipants();
+        }}
+        onCreate={(slot) => void createSession(slot)}
+        onStart={(session) => void startSession(session)}
+        onEnd={(session) => void endSession(session)}
+        onJoin={(session) => void joinAsHost(session)}
+        onControl={(session) => setControlledId(session._id)}
+        createForm={createForm}
+        roomControls={roomControls}
+      />
     </div>
   );
 }

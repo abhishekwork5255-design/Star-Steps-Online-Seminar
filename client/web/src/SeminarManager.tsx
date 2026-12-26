@@ -122,13 +122,13 @@ export default function SeminarManager({ request, me, onChanged }: { request: Re
               const count = seminar.registered + seminar.cancelledRegistrations + seminar.expiredRegistrations;
               return (
                 <tr key={seminar.id}>
-                  <td><b>{seminar.title}</b>{cancelled && seminar.cancelReason && <small title={seminar.cancelReason}>{seminar.cancelReason}</small>}{seminar.notices.pending + seminar.notices.sent + seminar.notices.needs_review > 0 && <small>Change notices: {seminar.notices.sent} sent{seminar.notices.pending > 0 && `, ${seminar.notices.pending} waiting`}{seminar.notices.needs_review > 0 && `, ${seminar.notices.needs_review} failed (see Notifications)`}</small>}</td>
-                  <td>{seminar.schedule}{started && !cancelled && <small>{seminar.held ? "Held" : "Start time has passed"}</small>}</td>
-                  <td><span className={`ss-status ${cancelled ? "cancelled" : seminar.published ? "" : "pending"}`}>{cancelled ? "Cancelled" : seminar.published ? "Published" : "Draft"}</span></td>
-                  <td>{cancelled ? "—" : <span className={`ss-status ${seminar.registrationOpen && !started ? "" : "pending"}`}>{started ? "Ended" : !seminar.registrationOpen ? "Closed" : seminar.registered >= seminar.capacity ? "Full" : "Open"}</span>}</td>
-                  <td><b>{seminar.registered} / {seminar.capacity}</b>{seminar.cancelledRegistrations > 0 && <small>{seminar.cancelledRegistrations} cancelled</small>}{seminar.expiredRegistrations > 0 && <small>{seminar.expiredRegistrations} not paid in time</small>}</td>
-                  <td>{seminar.paid}{cancelled && seminar.paid > 0 && <small>Check refunds</small>}</td>
-                  <td><div className="ss-live-actions">
+                  <td data-label="Seminar"><b>{seminar.title}</b>{cancelled && seminar.cancelReason && <small title={seminar.cancelReason}>{seminar.cancelReason}</small>}{seminar.notices.pending + seminar.notices.sent + seminar.notices.needs_review > 0 && <small>Change notices: {seminar.notices.sent} sent{seminar.notices.pending > 0 && `, ${seminar.notices.pending} waiting`}{seminar.notices.needs_review > 0 && `, ${seminar.notices.needs_review} failed (see Notifications)`}</small>}</td>
+                  <td data-label="Date and time">{seminar.schedule}{started && !cancelled && <small>{seminar.held ? "Held" : "Start time has passed"}</small>}</td>
+                  <td data-label="Status"><span className={`ss-status ${cancelled ? "cancelled" : seminar.published ? "" : "pending"}`}>{cancelled ? "Cancelled" : seminar.published ? "Published" : "Draft"}</span></td>
+                  <td data-label="Registration">{cancelled ? "—" : <span className={`ss-status ${seminar.registrationOpen && !started ? "" : "pending"}`}>{started ? "Ended" : !seminar.registrationOpen ? "Closed" : seminar.registered >= seminar.capacity ? "Full" : "Open"}</span>}</td>
+                  <td data-label="Registered"><b>{seminar.registered} / {seminar.capacity}</b>{seminar.cancelledRegistrations > 0 && <small>{seminar.cancelledRegistrations} cancelled</small>}{seminar.expiredRegistrations > 0 && <small>{seminar.expiredRegistrations} not paid in time</small>}</td>
+                  <td data-label="Paid">{seminar.paid}{cancelled && seminar.paid > 0 && <small>Check refunds</small>}</td>
+                  <td data-label="Actions"><div className="ss-live-actions">
                     <button className="ss-text-btn" onClick={() => setViewingId(seminar.id)}><Users size={14}/> Students</button>
                     {!cancelled && <>
                       <button className="ss-text-btn" disabled={busy} onClick={() => { setNotice(""); setEditing(seminar); }}><Pencil size={14}/> Edit</button>
@@ -280,12 +280,12 @@ function SeminarStudents({ seminar, request, me, onClose }: { seminar: Seminar; 
           <thead><tr><th>Student</th><th>Contact</th><th>Registration</th><th>Payment</th><th>Live access</th><th>Attendance</th></tr></thead>
           <tbody>{students.map(student => (
             <tr key={student.id}>
-              <td><b>{student.studentName}</b><small>{student.studentId || "—"}</small></td>
-              <td>{student.phone}<small>{student.email}</small></td>
-              <td><span className={`ss-status ${student.status}`}>{student.status}</span><small>{new Date(student.registeredAt).toLocaleString("en-IN")}</small>{student.seatHeldUntil && <small>Seat held until {new Date(student.seatHeldUntil).toLocaleString("en-IN")}</small>}</td>
-              <td><span className={`ss-status ${student.paymentStatus === "paid" ? "" : student.paymentStatus === "failed" ? "failed" : "pending"}`}>{student.paymentStatus}</span>{student.refundStatus && <small>Refund: {student.refundStatus}</small>}{mayCheck && student.paymentStatus === "paid" && <button className="ss-text-btn" disabled={Boolean(checkingId)} onClick={() => void checkRefund(student)}>{checkingId === student.id ? "Checking…" : "Check refund"}</button>}</td>
-              <td>{student.liveAccess ? "Yes" : "No"}{student.manualAccess && <small>Granted by hand</small>}{mayGrant && student.status === "registered" && (student.manualAccess || !student.liveAccess) && <button className={`ss-text-btn ${student.manualAccess ? "ss-live-danger" : ""}`} onClick={() => setChanging(student)}>{student.manualAccess ? "Withdraw" : "Give access"}</button>}</td>
-              <td>{student.attended ? <>Attended<small>{Math.round(student.attendedSeconds / 60)} min · joined {student.firstJoinedAt ? new Date(student.firstJoinedAt).toLocaleString("en-IN") : "—"}</small></> : "—"}</td>
+              <td data-label="Student"><b>{student.studentName}</b><small>{student.studentId || "—"}</small></td>
+              <td data-label="Contact">{student.phone}<small>{student.email}</small></td>
+              <td data-label="Registration"><span className={`ss-status ${student.status}`}>{student.status}</span><small>{new Date(student.registeredAt).toLocaleString("en-IN")}</small>{student.seatHeldUntil && <small>Seat held until {new Date(student.seatHeldUntil).toLocaleString("en-IN")}</small>}</td>
+              <td data-label="Payment"><span className={`ss-status ${student.paymentStatus === "paid" ? "" : student.paymentStatus === "failed" ? "failed" : "pending"}`}>{student.paymentStatus}</span>{student.refundStatus && <small>Refund: {student.refundStatus}</small>}{mayCheck && student.paymentStatus === "paid" && <button className="ss-text-btn" disabled={Boolean(checkingId)} onClick={() => void checkRefund(student)}>{checkingId === student.id ? "Checking…" : "Check refund"}</button>}</td>
+              <td data-label="Live access">{student.liveAccess ? "Yes" : "No"}{student.manualAccess && <small>Granted by hand</small>}{mayGrant && student.status === "registered" && (student.manualAccess || !student.liveAccess) && <button className={`ss-text-btn ${student.manualAccess ? "ss-live-danger" : ""}`} onClick={() => setChanging(student)}>{student.manualAccess ? "Withdraw" : "Give access"}</button>}</td>
+              <td data-label="Attendance">{student.attended ? <>Attended<small>{Math.round(student.attendedSeconds / 60)} min · joined {student.firstJoinedAt ? new Date(student.firstJoinedAt).toLocaleString("en-IN") : "—"}</small></> : "—"}</td>
             </tr>
           ))}</tbody>
         </table></div>

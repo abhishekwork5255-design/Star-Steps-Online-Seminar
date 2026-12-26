@@ -420,7 +420,7 @@ function PaymentResumePage() {
         style={{
           width: "100%",
           maxWidth: "480px",
-          padding: "36px",
+          padding: "clamp(22px, 7vw, 36px)",
           borderRadius: "18px",
           background: "#fff",
           boxShadow: "0 12px 40px rgba(20, 35, 60, 0.09)",
@@ -455,7 +455,7 @@ function PaymentResumePage() {
           {loading ? "Please wait..." : orderData ? "Reopen Secure Checkout" : "Pay Now"}
         </button>
 
-        <a href="/" style={{ display: "inline-block", marginTop: "20px", color: "#64748b" }}>
+        <a href="/" style={{ display: "inline-block", marginTop: "10px", padding: "11px 16px", color: "#64748b" }}>
           Back to Star Steps
         </a>
       </section>
@@ -733,7 +733,7 @@ function HomePage() {
           </a>
         </nav>
 
-        <button className="menu-toggle" onClick={() => setMenuOpen(!menuOpen)} aria-label="Toggle menu">
+        <button className="menu-toggle" onClick={() => setMenuOpen(!menuOpen)} aria-label="Toggle menu" aria-expanded={menuOpen}>
           {menuOpen ? <X /> : <Menu />}
         </button>
       </header>
