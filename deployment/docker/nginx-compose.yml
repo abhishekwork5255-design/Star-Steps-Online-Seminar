@@ -3,35 +3,63 @@
 # That opens ports 80 and 443 only; no "ports" entry is needed or allowed.
 name: starsteps
 
+x-nginx: &nginx
+  build: ../nginx
+  image: starsteps-nginx:1.30.9
+  network_mode: host
+  read_only: true
+  tmpfs:
+    - /run
+    - /var/cache/nginx
+  cap_drop: [ALL]
+  cap_add: [CHOWN, NET_BIND_SERVICE, SETGID, SETUID]
+  security_opt:
+    - no-new-privileges:true
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "14"
+
+# A missing folder must stop the start. Docker would otherwise create it, and an
+# empty "current" folder would break the link to the first release.
+x-acme: &acme
+  type: bind
+  source: ${STARSTEPS_ACME:-/var/www/letsencrypt}
+  target: /var/www/letsencrypt
+  read_only: true
+  bind:
+    create_host_path: false
+
 services:
   nginx:
-    build: ../nginx
-    image: starsteps-nginx:1.30.9
-    network_mode: host
+    <<: *nginx
     restart: unless-stopped
-    read_only: true
-    tmpfs:
-      - /run
-      - /var/cache/nginx
-    cap_drop: [ALL]
-    cap_add: [CHOWN, NET_BIND_SERVICE, SETGID, SETUID]
-    security_opt:
-      - no-new-privileges:true
     volumes:
       # Docker resolves the "current" link when the container is created. Recreate it after each release.
-      - ${STARSTEPS_WEB_DIST:-/srv/starsteps/current/client/web/dist}:/srv/starsteps/current/client/web/dist:ro
-      - ${STARSTEPS_CERTIFICATES:-/etc/letsencrypt}:/etc/letsencrypt:ro
-      - ${STARSTEPS_ACME:-/var/www/letsencrypt}:/var/www/letsencrypt:ro
-    logging:
-      driver: json-file
-      options:
-        max-size: 10m
-        max-file: "14"
+      - type: bind
+        source: ${STARSTEPS_WEB_DIST:-/srv/starsteps/current/client/web/dist}
+        target: /srv/starsteps/current/client/web/dist
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${STARSTEPS_CERTIFICATES:-/etc/letsencrypt}
+        target: /etc/letsencrypt
+        read_only: true
+        bind:
+          create_host_path: false
+      - *acme
 
   # Only for the first certificate: docker compose ... --profile bootstrap up -d bootstrap
+  # Needs neither a release nor a certificate.
   bootstrap:
-    extends:
-      service: nginx
+    <<: *nginx
     profiles: [bootstrap]
     restart: "no"
     command: ["nginx", "-c", "/etc/nginx/bootstrap/nginx.conf", "-g", "daemon off;"]
+    volumes:
+      - *acme
+    healthcheck:
+      # Every address except certificate checks answers 404 here, so any answer counts as healthy.
+      test: ["CMD", "curl", "-sS", "-o", "/dev/null", "http://127.0.0.1/"]

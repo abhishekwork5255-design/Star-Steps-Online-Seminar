@@ -7,7 +7,8 @@ module.exports = {
     script: "dist/server.js",
     exec_mode: "fork",
     instances: 1,
-    kill_timeout: 15000,
+    // One provider call can take 20 seconds. PM2 waits only as long as needed.
+    kill_timeout: 60000,
     exp_backoff_restart_delay: 1000,
     max_memory_restart: "500M",
     time: true,
