@@ -103,3 +103,34 @@ Two risks found by this audit were then fixed in the application:
 | Production build behind Nginx 1.24.0, with the worker and scheduler on | PASS, 26 of 26 |
 
 One existing LiveKit test failed once on a new test database, because it does not wait for a unique index. The original code fails in the same way. The test now waits for the index.
+
+## Follow-up: deployment configuration audit, 2026-12-26
+
+An audit of all deployment files found ten problems, mostly in the instructions. The Nginx files needed no change.
+
+| # | Severity | Problem | Correction |
+|---|---|---|---|
+| 1 | Medium | The trial start failed once the seat scheduler was on | Trial switches off all four schedulers and the Razorpay worker |
+| 2 | Medium | `umask 077` from a backup made a later release unreadable for Nginx | Backup runs in a subshell; the release sets `umask 022` |
+| 3 | Medium | `mongodump` and `mongorestore` were never installed | Installation added to section 6.4 of the deployment guide |
+| 4 | Low | PM2 stopped the API after 15 seconds, but one provider call can take 20 | `kill_timeout` is 60 seconds |
+| 5 | Low | Changed Nginx and PM2 files never reached the server | Comparison and refresh step added to section 7 |
+| 6 | Low | The container instructions needed a release before one existed | Certificate step uses the exported files. Missing folders stop the start instead of being created |
+| 7 | Low | One `exit` did not return to `ops` | Commands are run in a new `ops` connection |
+| 8 | Low | The admin session was described as a signed cookie | Text corrected |
+| 9 | Low | The certificate container was always reported as unhealthy | It has its own health check and mounts only the certificate-check folder |
+| 10 | Low | Optional variables were missing from the templates | Added as comments with their defaults |
+
+Tested on macOS with Node.js 24.18.0:
+
+| Test | Result |
+|---|---|
+| Nginx 1.24.0 and 1.30.9, built from source, with only paths and ports changed: `nginx -t` for both configurations, and 30 checks each | PASS, 30 of 30 on both |
+| Old and new health check command against the certificate configuration | Old fails with 404, new passes, and fails when Nginx is stopped |
+| `docker compose config`, with and without the `bootstrap` profile | PASS |
+| PM2 7.1.4 with a test program: one process, release switch, new `kill_timeout` applied, 20 seconds of work finished before the stop | PASS |
+| Trial switches from the guide against the API's own settings check, with all schedulers on in `api.env` | PASS |
+| Refresh step, file permissions after a backup, and syntax of all shell blocks | PASS |
+| `mongodb-database-tools` and its signing key exist in MongoDB's source for Ubuntu 24.04 | Confirmed, not installed |
+
+Not tested: building or running the container (Docker was off), the commands on Ubuntu, real certificates, the firewall, a restart after a reboot, and a real backup and restore.

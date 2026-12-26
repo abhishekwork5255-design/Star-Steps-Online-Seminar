@@ -20,16 +20,25 @@ Follow the [deployment guide](../docs/deployment/HOSTINGER_VPS_DEPLOYMENT.md) an
 
 Use it only if Ubuntu's Nginx is not installed or is stopped, because both need ports 80 and 443. It works only on Linux: the API listens on `127.0.0.1`, so the container shares the server's network. No other port is opened.
 
-```bash
-cd /srv/starsteps/current/deployment/docker
+It needs Docker Engine with the Compose plugin, which the deployment guide does not install.
 
-# First certificate only
+**1. First certificate.** No release exists yet, so use the files exported in section 6.6 of the deployment guide:
+
+```bash
+cd /srv/starsteps/setup/deployment/docker
+sudo install -d -m 755 /var/www/letsencrypt
 docker compose -f nginx-compose.yml --profile bootstrap up -d --build bootstrap
 #   request the certificate as in the Nginx guide, with this deploy hook instead:
 #   --deploy-hook "docker exec starsteps-nginx-1 nginx -s reload || true"
 docker compose -f nginx-compose.yml --profile bootstrap rm -sf bootstrap
+```
 
-# Website and API
+**2. First release.** Deploy it as in section 7 of the deployment guide. Its check of `https://api.starsteps.in` fails until step 3 is done and closes the shell. Afterwards, repeat that check and run `pm2 save` as `deploy`.
+
+**3. Website and API.** This stops with an error if the release or the certificate is missing:
+
+```bash
+cd /srv/starsteps/current/deployment/docker
 docker compose -f nginx-compose.yml up -d --build nginx
 docker compose -f nginx-compose.yml exec nginx nginx -t
 ```

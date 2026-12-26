@@ -29,7 +29,7 @@ The deployment audits found six problems that matter in production. They are fix
 What this means for the server:
 
 - **Nginx must be the only proxy, and port 5001 must stay closed.** The API trusts the visitor address sent by Nginx. If another proxy such as Cloudflare is added, change the `trust proxy` value in `server.ts` and the Nginx address settings together.
-- **`kill_timeout` must stay at 15 seconds or more**, so that PM2 lets a reminder or payment finish before stopping the process.
+- **`kill_timeout` must stay at 60 seconds or more.** One call to Razorpay, Resend or R2 can take 20 seconds, and a receipt needs several. PM2 waits only as long as the process needs to finish.
 - **The API works only behind a proxy on the same server.** Hosts that connect from outside the machine, such as Render, cannot reach it. Do not deploy this code to the old `onrender.com` service while it is in use.
 - **If PM2 keeps restarting the API**, look for `API failed to start` in `pm2 logs starsteps-api`.
 - **The API checks its settings before it starts.** In production it exits with the names, never the values, of missing or unsafe settings. A service with no settings at all only produces a warning; one with some settings missing is an error.
@@ -54,7 +54,7 @@ Webhooks    ── Razorpay, Meta and LiveKit → https://api.starsteps.in
 | Frontend | React 19, TypeScript, Vite 8. Single-page app with routes such as `/admin`, `/pay/:token` and `/payment-success` |
 | Backend | Express 5, TypeScript compiled to CommonJS, entry `server/src/server.ts` |
 | Database | Mongoose 9. Registration and bulk deletion use transactions |
-| Admin session | 8-hour signed cookie `starsteps_admin_session` |
+| Admin session | Random token in the cookie `starsteps_admin_session`, checked in the database for every request. Ends after 8 hours, 2 idle hours or sign-out |
 | Student portal session | 30-minute signed cookie `starsteps_seminar_student` after an emailed code |
 | Registration and Student IDs | Created together in a transaction, protected by a per-student lock |
 | Payments | Razorpay orders, signature checks, stored webhooks and a recovery worker |
@@ -194,6 +194,21 @@ sudo npm install -g pm2
 node --version && pm2 --version
 ```
 
+MongoDB Database Tools provide `mongodump` and `mongorestore` for the backups in section 9. Ubuntu does not include them, so add MongoDB's package source:
+
+```bash
+sudo apt install -y gnupg
+curl -fsSL https://pgp.mongodb.com/server-8.0.asc |
+  sudo gpg --dearmor --yes -o /usr/share/keyrings/mongodb-server-8.0.gpg
+echo "deb [arch=amd64,arm64 signed-by=/usr/share/keyrings/mongodb-server-8.0.gpg] https://repo.mongodb.org/apt/ubuntu noble/mongodb-org/8.0 multiverse" |
+  sudo tee /etc/apt/sources.list.d/mongodb-org-8.0.list
+sudo apt update
+sudo apt install -y mongodb-database-tools
+mongodump --version && mongorestore --version
+```
+
+`noble` is Ubuntu 24.04. Only the tools are installed, not a database server.
+
 ### 6.5 Folders and environment file
 
 ```bash
@@ -232,7 +247,7 @@ cp /srv/starsteps/setup/deployment/pm2/ecosystem.config.cjs /srv/starsteps/share
 
 ### 6.7 HTTPS certificate
 
-Follow [the Nginx guide](HOSTINGER_NGINX_CONFIGURATION.md): first the shared settings, then the temporary HTTP configuration and the certificate, then the full configuration.
+Follow [the Nginx guide](HOSTINGER_NGINX_CONFIGURATION.md): first the shared settings, then the temporary HTTP configuration and the certificate, then the full configuration. The website answers only after the first release in section 7.
 
 ## 7. Deploy a release
 
@@ -242,6 +257,7 @@ Sign in as `deploy` and start a new shell with `bash`. Run all steps of this sec
 
 ```bash
 set -euo pipefail
+umask 022                            # Nginx must be able to read the release
 cd /srv/starsteps/repo
 git fetch --prune origin
 SHA=$(git rev-parse origin/main)
@@ -273,7 +289,8 @@ Try the new release on a private port, without background jobs:
 cd "$REL/server"
 PORT=5002 NODE_ENV=production ENABLE_PAYMENT_REMINDER_SCHEDULER=false \
   ENABLE_RECEIPT_RETRY_SCHEDULER=false ENABLE_NOTIFICATION_RETRY_SCHEDULER=false \
-  ENABLE_RAZORPAY_WEBHOOK_WORKER=false node dist/server.js &
+  ENABLE_SEAT_EXPIRY_SCHEDULER=false ENABLE_RAZORPAY_WEBHOOK_WORKER=false \
+  node dist/server.js &
 TRIAL=$!
 sleep 8
 curl -fsS http://127.0.0.1:5002/api/v1/health/ready
@@ -281,7 +298,25 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:5002/api/v1/registrati
 kill "$TRIAL"; wait "$TRIAL" || true
 ```
 
-This trial connects to the production database and lets Mongoose create missing collections and indexes.
+This trial connects to the production database and lets Mongoose create missing collections and indexes. All five switches are needed: the API refuses to start with the seat scheduler on and the Razorpay worker off.
+
+Check whether the server files changed since the last release:
+
+```bash
+diff -r /srv/starsteps/setup/deployment "$REL/deployment" && echo "No change: skip the next step"
+```
+
+Only if there are differences, replace the exported files. The earlier ones are kept:
+
+```bash
+OLD=$(date +%Y%m%d-%H%M%S)
+mv /srv/starsteps/setup/deployment "/srv/starsteps/setup/deployment.$OLD"
+cp -R "$REL/deployment" /srv/starsteps/setup/
+cp -p /srv/starsteps/shared/ecosystem.config.cjs "/srv/starsteps/shared/ecosystem.config.cjs.$OLD"
+cp /srv/starsteps/setup/deployment/pm2/ecosystem.config.cjs /srv/starsteps/shared/
+```
+
+PM2 reads its file again at the switch below. If files under `nginx` changed, install them as `ops` after the switch: save a copy (section 5 of the [Nginx guide](HOSTINGER_NGINX_CONFIGURATION.md)), then repeat the snippet command of its section 1 and the last two commands of its section 3.
 
 Switch to the new release:
 
@@ -304,8 +339,9 @@ Keep at least the three latest releases. List older ones and check them before d
 
 ### First deployment only
 
+Run these commands as `ops`, in a new connection. One `exit` is not enough here: it only leaves the extra `bash`, and `deploy` cannot use `sudo`.
+
 ```bash
-exit                                             # back to the ops account
 sudo env PATH="$PATH:/usr/bin" pm2 startup systemd -u deploy --hp /home/deploy
 sudo -iu deploy pm2 save
 sudo -iu deploy pm2 install pm2-logrotate
@@ -429,14 +465,22 @@ It checks seats and duplicates, runs in one transaction, and deletes nothing. Pa
 ### Backups
 
 - Turn on Atlas backups if the chosen tier supports them, and confirm how long they are kept.
-- Also keep an independent copy with `mongodump` (MongoDB Database Tools). Put the connection string in a mode-600 file so it does not appear in the process list:
+- Also keep an independent copy with `mongodump` (installed in section 6.4). The connection string goes in a mode-600 file, so that it does not appear in the process list. Once, as `deploy`:
 
 ```bash
-# /srv/starsteps/shared/mongodump.yaml contains one line:  uri: "mongodb+srv://..."
-umask 077
-mkdir -p /srv/starsteps/shared/backups
-mongodump --config=/srv/starsteps/shared/mongodump.yaml --gzip \
-  --archive=/srv/starsteps/shared/backups/starsteps-$(date +%F-%H%M).archive.gz
+install -d -m 700 /srv/starsteps/shared/backups
+install -m 600 /dev/null /srv/starsteps/shared/mongodump.yaml
+nano /srv/starsteps/shared/mongodump.yaml   # one line:  uri: "mongodb+srv://.../starsteps_production"
+```
+
+For every backup. The parentheses keep the strict file permissions out of the rest of the session, where they would make the next release unreadable for Nginx:
+
+```bash
+(
+  umask 077
+  mongodump --config=/srv/starsteps/shared/mongodump.yaml --gzip \
+    --archive=/srv/starsteps/shared/backups/starsteps-$(date +%F-%H%M).archive.gz
+)
 ```
 
 - Backups contain student data. Encrypt them, store a copy outside the VPS, and limit who can open them.
@@ -444,7 +488,7 @@ mongodump --config=/srv/starsteps/shared/mongodump.yaml --gzip \
 
 ### Restore
 
-Always restore into a new database first, and check it before using it:
+Always restore into a new database first, and check it before using it. Create `mongorestore.yaml` like `mongodump.yaml`, with mode 600, but with a user that may write to the new database and **no database name** in the address:
 
 ```bash
 mongorestore --config=/srv/starsteps/shared/mongorestore.yaml --gzip \
@@ -452,7 +496,7 @@ mongorestore --config=/srv/starsteps/shared/mongorestore.yaml --gzip \
   --nsFrom='starsteps_production.*' --nsTo='starsteps_restore_check.*'
 ```
 
-The restore user needs write access to the new database. Compare record counts, then point `MONGODB_URI` to the restored database and restart. Do not use `--drop` on production. Practise a restore before launch.
+Compare record counts, then point `MONGODB_URI` to the restored database and restart. Do not use `--drop` on production. Practise a restore before launch.
 
 The scripts in `server/scripts` include test-data cleanup and use `MONGODB_URI`. Never run them on the server.
 

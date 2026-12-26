@@ -50,6 +50,8 @@ Then sign in to the admin dashboard, open the website in a private window, and r
 cp -p /srv/starsteps/shared/api.env "/srv/starsteps/shared/api.env.$(date +%Y%m%d-%H%M%S)"
 ```
 
+The PM2 file `shared/ecosystem.config.cjs` and the Nginx files are shared in the same way. If the failed release changed them, restore the copies made during the deployment.
+
 Restart after restoring a copy. Delete old copies when they are no longer needed, because they contain secrets.
 
 ## 4. Database

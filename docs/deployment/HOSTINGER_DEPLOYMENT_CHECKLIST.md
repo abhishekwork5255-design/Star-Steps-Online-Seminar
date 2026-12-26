@@ -27,7 +27,7 @@ Details are in the [deployment guide](HOSTINGER_VPS_DEPLOYMENT.md). Do not tick 
 - [ ] `ops` and `deploy` can sign in with SSH keys; root and password sign-in are off
 - [ ] Order of the variables in `starsteps_registration_success` compared with "Registration confirmation (WhatsApp)" under Automations
 - [ ] Firewall allows only SSH, HTTP and HTTPS
-- [ ] Node.js 24, Nginx, Certbot and PM2 installed
+- [ ] Node.js 24, Nginx, Certbot, PM2 and MongoDB Database Tools installed
 - [ ] `api.env` is owned by `deploy` with mode 600, and every required name is set
 - [ ] All secrets are new and different from the development values
 - [ ] `RAZORPAY_MODE=test`, `WHATSAPP_DRY_RUN=true`, all four schedulers off
@@ -36,6 +36,7 @@ Details are in the [deployment guide](HOSTINGER_VPS_DEPLOYMENT.md). Do not tick 
 
 - [ ] Backend tests, type checks, lint and frontend build pass on the exact commit
 - [ ] `server/dist` rebuilt in the release folder
+- [ ] Changes under `deployment/` since the last release are installed on the server
 - [ ] Website contains the production API address and no `onrender.com` or `localhost:5001`
 - [ ] Trial start on port 5002 succeeded, without configuration errors in the log
 - [ ] PM2 runs one process from the new release folder, and its log shows `API running` without `API failed to start`
