@@ -2,6 +2,7 @@
 
 **Audit date:** 2026-12-25
 **Result:** PASS in local containers. NOT TESTED on a real VPS.
+**Current target:** Ubuntu 26.04 LTS, see [the last section](#follow-up-ubuntu-2604-lts-2026-12-26). Earlier sections are kept as they were written.
 **Backup:** `backups/nginx-production-audit-20261225-141650/` (documents, uncommitted work, build output, Git status, test scripts and logs)
 
 The configuration was extracted directly from the [Nginx guide](HOSTINGER_NGINX_CONFIGURATION.md) and tested as written there.
@@ -134,3 +135,67 @@ Tested on macOS with Node.js 24.18.0:
 | `mongodb-database-tools` and its signing key exist in MongoDB's source for Ubuntu 24.04 | Confirmed, not installed |
 
 Not tested: building or running the container (Docker was off), the commands on Ubuntu, real certificates, the firewall, a restart after a reboot, and a real backup and restore.
+
+## Follow-up: Ubuntu 26.04 LTS, 2026-12-26
+
+The VPS runs Ubuntu 26.04.1 LTS, so the instructions written for 24.04 were checked again. Only MongoDB's package source had to change.
+
+| Item | Written for 24.04 | On 26.04 |
+|---|---|---|
+| Node.js 24 | NodeSource `setup_24.x` | Works unchanged; the source does not depend on the Ubuntu version |
+| MongoDB Database Tools | `noble` source | `resolute` source exists and contains the tools. `noble` also installed, but is no longer used |
+| Nginx, Certbot, `ufw` | Ubuntu packages | Same names and commands |
+| SSH | `systemctl reload ssh` | Works in an SSH session. Without one the service is not running; explained in section 6.2 of the guide |
+| TLS comment in `starsteps.conf` | Ubuntu's file lists TLS 1.0 and 1.1 | No longer true on 26.04. Comment corrected, settings unchanged |
+| `sudo`, `install`, `cp` and similar | GNU versions | Now Rust versions (`sudo-rs`, `uutils`). The guide's commands worked |
+
+### Checks performed
+
+In local containers with Ubuntu 26.04.1. "Services" is an arm64 container running systemd; "amd64" is the processor type of the VPS, emulated.
+
+| Check | Where | Result |
+|---|---|---|
+| Install Node.js 24.24.0, npm 11.21.3, PM2 7.1.4, Nginx 1.28.3, Certbot 4.0.0 | Both | PASS |
+| Install MongoDB Database Tools 100.20.1 from `resolute` | Both | PASS |
+| `npm ci` and production builds of backend and website | Both | PASS |
+| `nginx -t` with the temporary and the final configuration | Both | PASS |
+| Guide sections 6.1 to 6.6, and all of section 7 | Services | PASS |
+| Accounts, SSH keys, refused root and password sign-in, SSH reload | Services | PASS |
+| `ufw`: 22, 80 and 443 open from another container; a test service on another port blocked | Services | PASS |
+| Certificate request, forced renewal and Nginx reload by the deploy hook | Services, with Pebble, a local test version of Let's Encrypt | PASS |
+| `certbot.timer` active, `certbot.service` runs, log rotation keeps mode 640 | Services | PASS |
+| Redirects, page refresh, headers, TLS versions, unknown host, request size, rate limit (121 of 150 passed), hidden payment links | Services | PASS |
+| Restart: Nginx, `ufw`, `certbot.timer`, PM2 and the API return by themselves | Services, container restart | PASS |
+| Second release, rollback, Nginx backup and restore, maintenance mode | Services | PASS |
+| `mongodump`, `mongorestore` into a new database, `db:check-indexes` | Services, local MongoDB 8.0 | PASS |
+| Optional container: `compose config`, build, `nginx -t`, both health checks | Docker Desktop, without network | PASS |
+| Backend type check and tests | Copy without `.env`, macOS, Node.js 24.18.0 | PASS, 365 of 365 |
+| Website lint, type check, build and tests | Same copy | PASS, 15 of 15 tests |
+
+Differences from the guide: `ops` could use `sudo` without a password, `ufw enable` ran with `--force`, and the repository came from a local copy of `main` instead of GitHub.
+
+Failed runs:
+
+- **`certbot renew --dry-run`: FAIL, not passed yet.** This command ignores the local test server and contacted Let's Encrypt's staging service for `starsteps.in`, twice. It failed because the public DNS does not point to the VPS. No certificate was issued.
+- **First forced renewal:** Certbot did not trust the local test server. It passed after the certificate check was switched off for the test.
+- **First backend test run:** the test database name did not end in `_test`. The complete suite passed with a correct name.
+- **systemd on emulated amd64:** several system services failed under emulation, so services were tested only on arm64.
+
+### Checks that need the real VPS
+
+| Check | Why |
+|---|---|
+| Services, restart and firewall on the VPS itself | Containers share the kernel of the computer. The kernel, Hostinger's image and its panel firewall were not tested |
+| Real certificate and `certbot renew --dry-run` | Needs the DNS change |
+| Port 5001 closed from the internet | Needs the public address |
+| Connection to MongoDB Atlas, backup and restore there | Needs the Atlas access list with the VPS address |
+| Razorpay, Resend, Meta, R2 and LiveKit | Needs real accounts and webhooks |
+| Optional container with host networking | Needs Linux. Docker packages for 26.04 exist but were not installed |
+
+### Remaining risks
+
+| Priority | Risk | Action |
+|---|---|---|
+| High | `starsteps.in` and `www` point to another Hostinger service, also over IPv6, and `api` does not exist | Replace the records before requesting the certificate: section 5 of the deployment guide |
+| Low | Hostinger's image may contain other packages or SSH settings than the official one | Compare `sudo sshd -T` and `sudo ss -tlnp` with the guide before going live |
+| Low | `sudo-rs` and `uutils` are new. Commands outside the guide may behave differently | Test other scripts before using them |

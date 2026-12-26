@@ -1,6 +1,7 @@
 # Hostinger VPS Deployment
 
-**Status:** preparation only. No VPS has been purchased and nothing here has been run on a real server.
+**Status:** a Hostinger KVM 2 VPS with Ubuntu 26.04.1 LTS has been purchased. The commands were tested in local Ubuntu 26.04 containers; nothing here has been run on the VPS yet.
+**Target system:** Ubuntu 26.04 LTS (Resolute Raccoon)
 **Prepared from the source code on:** 2026-12-25
 
 Related documents:
@@ -70,7 +71,7 @@ LiveKit traffic does not pass through this server, and the API has no WebSocket 
 
 | Item | Recommendation |
 |---|---|
-| Operating system | Ubuntu 24.04 LTS, or a newer LTS offered by Hostinger |
+| Operating system | Ubuntu 26.04 LTS. Ubuntu 24.04 LTS is an alternative with one change, in section 6.4 |
 | CPU and memory | 2 vCPU and 4 GB RAM. Type-checking the server used about 1.3 GB in a local test, so avoid 1 GB plans |
 | Disk | 40 GB or more |
 | Location | Closest to the MongoDB Atlas region, and to students |
@@ -107,6 +108,8 @@ Important details:
 | `api.starsteps.in` | API and webhooks |
 
 DNS: `A` records for all three pointing to the VPS IPv4 address. Add `AAAA` records only if IPv6 is configured and tested.
+
+**Existing records must be replaced.** On 2026-12-26 `starsteps.in` had two `A` and two `AAAA` records of another Hostinger service, `www` was a `CNAME` to `www.starsteps.in.cdn.hstgr.net`, and `api` did not exist. Before requesting the certificate, note the old values, then remove those `A`, `AAAA` and `CNAME` records and add the three `A` records. Let's Encrypt prefers IPv6, so a remaining old `AAAA` record makes the certificate request fail. The change takes any website now at this address offline. Leave `MX` and `TXT` records as they are, because email uses them.
 
 | Setting | Current code | Works with these domains? |
 |---|---|---|
@@ -168,6 +171,8 @@ sudo sshd -t && sudo systemctl reload ssh
 sudo sshd -T | grep -Ei '^(permitrootlogin|passwordauthentication)'
 ```
 
+Ubuntu starts the SSH service only at the first connection. `ssh.service is not active, cannot reload` therefore appears if nobody is connected over SSH, for example in Hostinger's browser terminal. The new settings then apply from the next connection.
+
 ### 6.3 Firewall
 
 The Node.js server accepts connections only from this server (`127.0.0.1`). The firewall is a second layer of protection: do not open port 5001.
@@ -200,14 +205,14 @@ MongoDB Database Tools provide `mongodump` and `mongorestore` for the backups in
 sudo apt install -y gnupg
 curl -fsSL https://pgp.mongodb.com/server-8.0.asc |
   sudo gpg --dearmor --yes -o /usr/share/keyrings/mongodb-server-8.0.gpg
-echo "deb [arch=amd64,arm64 signed-by=/usr/share/keyrings/mongodb-server-8.0.gpg] https://repo.mongodb.org/apt/ubuntu noble/mongodb-org/8.0 multiverse" |
+echo "deb [arch=amd64,arm64 signed-by=/usr/share/keyrings/mongodb-server-8.0.gpg] https://repo.mongodb.org/apt/ubuntu resolute/mongodb-org/8.0 multiverse" |
   sudo tee /etc/apt/sources.list.d/mongodb-org-8.0.list
 sudo apt update
 sudo apt install -y mongodb-database-tools
 mongodump --version && mongorestore --version
 ```
 
-`noble` is Ubuntu 24.04. Only the tools are installed, not a database server.
+`resolute` is Ubuntu 26.04. On Ubuntu 24.04, write `noble` instead. Only the tools are installed, not a database server.
 
 ### 6.5 Folders and environment file
 

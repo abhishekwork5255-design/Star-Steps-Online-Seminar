@@ -1,12 +1,13 @@
 # First Deployment Checklist
 
-Details are in the [deployment guide](HOSTINGER_VPS_DEPLOYMENT.md). Do not tick an item until it has actually been checked.
+For Ubuntu 26.04 LTS. Details are in the [deployment guide](HOSTINGER_VPS_DEPLOYMENT.md). Do not tick an item until it has actually been checked.
 
-## Before buying the VPS
+## Before the deployment
 
 - [ ] All six production fixes (section 1 of the guide) reviewed, committed and pushed
 - [ ] Before pushing: the old `onrender.com` API is no longer in use, or does not deploy from `main`
 - [ ] Domain owned, with access to its DNS settings
+- [ ] Old `A`, `AAAA` and `CNAME` records of `starsteps.in` and `www` noted and replaced; all three names show only the VPS IPv4 address
 - [ ] VPS meets the size, location and static IPv4 requirements
 - [ ] Decided whether to keep any records from the development database
 - [ ] Page title and social media links checked
@@ -23,11 +24,12 @@ Details are in the [deployment guide](HOSTINGER_VPS_DEPLOYMENT.md). Do not tick 
 
 ## Server
 
+- [ ] `lsb_release -a` shows Ubuntu 26.04, and `dpkg --print-architecture` shows `amd64`
 - [ ] System updated, automatic security updates on
 - [ ] `ops` and `deploy` can sign in with SSH keys; root and password sign-in are off
 - [ ] Order of the variables in `starsteps_registration_success` compared with "Registration confirmation (WhatsApp)" under Automations
 - [ ] Firewall allows only SSH, HTTP and HTTPS
-- [ ] Node.js 24, Nginx, Certbot, PM2 and MongoDB Database Tools installed
+- [ ] Node.js 24, Nginx, Certbot, PM2 and MongoDB Database Tools installed; MongoDB's package source uses `resolute`
 - [ ] `api.env` is owned by `deploy` with mode 600, and every required name is set
 - [ ] All secrets are new and different from the development values
 - [ ] `RAZORPAY_MODE=test`, `WHATSAPP_DRY_RUN=true`, all four schedulers off
@@ -41,7 +43,7 @@ Details are in the [deployment guide](HOSTINGER_VPS_DEPLOYMENT.md). Do not tick 
 - [ ] Trial start on port 5002 succeeded, without configuration errors in the log
 - [ ] PM2 runs one process from the new release folder, and its log shows `API running` without `API failed to start`
 - [ ] `npm run db:check-indexes` shows the correct database and `all indexes exist`
-- [ ] API returns by itself after a server reboot
+- [ ] API, Nginx, firewall and `certbot.timer` return by themselves after a server reboot
 - [ ] `certbot renew --dry-run` succeeds
 - [ ] `nginx -t` passes, only the final `starsteps.conf` is in `conf.d`, and an Nginx backup exists
 - [ ] Unknown host names are refused, and the Nginx logs have mode 640
